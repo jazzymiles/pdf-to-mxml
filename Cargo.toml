@@ -1,0 +1,15 @@
+[package]
+name = "pdf-to-mxml"
+version = "0.4.0"
+edition = "2021"
+description = "Local PDF sheet music to MusicXML converter"
+
+[dependencies]
+tempfile = "3.27"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+roxmltree = "0.21"
+
+[profile.release]
+strip = true

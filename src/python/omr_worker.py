@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""
+Self-contained offline OMR worker for pdf-to-mxml.
+Reads rendered grayscale page rasters (.pgm/.png) and optical marks from a temp
+directory, runs SegNet + Dewarping + TrOMR + polyphonic/symbolic post-processing,
+fuses 8va, pedal, hairpin, and metronome markings, and emits MusicXML 4.0.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+os.environ.setdefault("ORT_DISABLE_ALL_TELEMETRY", "1")
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import homr.simple_logging as sl  # noqa: E402
+import homr.staff_parsing as sp  # noqa: E402
+from homr.main import ProcessingConfig, detect_staffs_in_image, repair_systems  # noqa: E402
+from homr.music_xml_generator import XmlGeneratorArguments  # noqa: E402
+from homr.transformer.configs import Config  # noqa: E402
+from homr.transformer.vocabulary import EncodedSymbol  # noqa: E402
+
+from postprocess_omr import (  # noqa: E402
+    apply_8va_spans_to_xml,
+    clean_voice_tokens,
+    detect_8va_spans_on_page,
+    fuse_optical_directions,
+    generate_clean_xml,
+    strip_position_and_comment_metadata,
+)
+
+# Silence upstream homr progress chatter
+sl.eprint = lambda *a, **k: None
+for _log_name in ("RapidOCR", "rapidocr"):
+    logging.getLogger(_log_name).setLevel(logging.ERROR)
+
+
+def strip_dark_screenshot_borders_inplace(img: np.ndarray) -> bool:
+    """Paint dark outer screenshot/scanner frame bars white in-place (preserving coordinates)."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    h, w = gray.shape[:2]
+    changed = False
+    max_x = max(2, int(round(w * 0.03)))
+    max_y = max(2, int(round(h * 0.025)))
+
+    # Left border
+    lx = 0
+    while lx < max_x and float(np.mean(gray[:, lx] < 110)) > 0.70:
+        lx += 1
+    if lx > 0:
+        img[:, : lx + 1] = 255
+        changed = True
+
+    # Right border
+    rx = 0
+    while rx < max_x and float(np.mean(gray[:, w - 1 - rx] < 110)) > 0.70:
+        rx += 1
+    if rx > 0:
+        img[:, w - rx - 1 :] = 255
+        changed = True
+
+    # Top border
+    ty = 0
+    while ty < max_y and float(np.mean(gray[ty, :] < 110)) > 0.70:
+        ty += 1
+    if ty > 0:
+        img[: ty + 1, :] = 255
+        changed = True
+
+    # Bottom border
+    by = 0
+    while by < max_y and float(np.mean(gray[h - 1 - by, :] < 110)) > 0.70:
+        by += 1
+    if by > 0:
+        img[h - by - 1 :, :] = 255
+        changed = True
+
+    return changed
+
+
+def parse_rust_marks(tsv_path: Path) -> list[dict]:
+    if not tsv_path.exists():
+        return []
+    marks: list[dict] = []
+    for line in tsv_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 8:
+            continue
+        marks.append(
+            {
+                "page": int(parts[0]),
+                "staff_top": float(parts[1]),
+                "staff_bot": float(parts[2]),
+                "space": float(parts[3]),
+                "x": float(parts[4]),
+                "above": parts[5] == "1",
+                "kind": parts[6],
+                "extra": parts[7],
+            }
+        )
+    return marks
+
+
+_METRONOME_OCR_RE = re.compile(r"^[√Jd♩0oOIl1|\s]*=\s*(\d{2,3})\b")
+
+
+def detect_header_title_and_ocr_tempo(
+    bgr: np.ndarray,
+    top_staff_y: float,
+    space: float,
+    need_tempo: bool,
+) -> tuple[str, int | None]:
+    """Run RapidOCR strictly above the top staff to extract centered title & blurry metronome BPM."""
+    crop_h = int(round(top_staff_y - 0.15 * space))
+    if crop_h < max(20, int(round(1.4 * space))):
+        return "", None
+
+    from rapidocr import RapidOCR
+
+    reader = RapidOCR()
+    for handler in list(logging.root.handlers):
+        handler.setLevel(logging.ERROR)
+    for name in list(logging.root.manager.loggerDict):
+        if "rapidocr" in name.lower():
+            logging.getLogger(name).setLevel(logging.ERROR)
+
+    above = bgr[:crop_h, :]
+    pad_t, pad_b, pad_x = 32, 48, 32
+    padded = cv2.copyMakeBorder(
+        above, pad_t, pad_b, pad_x, pad_x, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+    )
+    res = reader(padded)
+    if not res or res.boxes is None or res.txts is None:
+        return "", None
+
+    h_img, w_img = bgr.shape[:2]
+    gray = cv2.cvtColor(above, cv2.COLOR_BGR2GRAY) if above.ndim == 3 else above
+
+    detected_bpm: int | None = None
+    title_candidates: list[tuple[float, str]] = []
+
+    for box, text in zip(res.boxes, res.txts):
+        txt = text.strip()
+        if not txt:
+            continue
+        left = max(0.0, float(min(box[:, 0])) - pad_x)
+        right = min(float(w_img), float(max(box[:, 0])) - pad_x)
+        top = max(0.0, float(min(box[:, 1])) - pad_t)
+        bot = min(float(crop_h), float(max(box[:, 1])) - pad_t)
+        bh = bot - top
+        cx = 0.5 * (left + right)
+
+        if need_tempo and detected_bpm is None and left < 0.58 * w_img:
+            m = _METRONOME_OCR_RE.match(txt)
+            if m:
+                bpm = int(m[1])
+                if 24 <= bpm <= 320:
+                    # Confirm optical notehead+stem ink immediately left of or at start of box
+                    x_probe0 = max(0, int(round(left - 2.6 * space)))
+                    x_probe1 = min(w_img, int(round(left + 0.42 * (right - left))))
+                    y_probe0 = max(0, int(round(top - 0.6 * space)))
+                    y_probe1 = min(crop_h, int(round(bot + 0.4 * space)))
+                    patch = gray[y_probe0:y_probe1, x_probe0:x_probe1]
+                    if patch.size > 0 and int(np.sum(patch < 165)) >= max(8, int(0.35 * space * space)):
+                        detected_bpm = bpm
+                continue
+
+        # Candidate score title: horizontally centered, alphabetic, non-metronome
+        alpha_count = sum(ch.isalpha() for ch in txt)
+        if (
+            "=" not in txt
+            and alpha_count >= 3
+            and bh >= 1.15 * space
+            and abs(cx - 0.5 * w_img) <= 0.18 * w_img
+        ):
+            centered_score = 1.0 - abs(cx - 0.5 * w_img) / (0.5 * w_img)
+            title_candidates.append((centered_score * 0.7 + min(1.0, bh / (3.0 * space)) * 0.3, txt))
+
+    best_title = ""
+    if title_candidates:
+        title_candidates.sort(key=lambda it: it[0], reverse=True)
+        best_title = title_candidates[0][1]
+
+    return best_title, detected_bpm
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--work-dir", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--meta-out", required=True)
+    parser.add_argument("--default-title", default="")
+    parser.add_argument("--opening-warning", default="")
+    parser.add_argument("--photo", action="store_true")
+    ns = parser.parse_args()
+
+    work_dir = Path(ns.work_dir)
+    page_files = sorted(work_dir.glob("page-*.pgm"))
+    if not page_files:
+        page_files = sorted(work_dir.glob("page-*.png"))
+    if not page_files:
+        Path(ns.meta_out).write_text(
+            json.dumps({"empty_score": True, "empty_pages": [], "has_explicit_time": True}),
+            encoding="utf-8",
+        )
+        return 2
+
+    # Defer voice cleanup until multi-page voices are stitched
+    sp._clean_up_voice = lambda s: s
+
+    cfg = ProcessingConfig(
+        enable_debug=False,
+        enable_cache=False,
+        write_staff_positions=False,
+        read_staff_positions=False,
+        selected_staff=-1,
+        transformer_use_gpu=False,
+        segnet_use_gpu=True,
+        coreml_encoder=False,
+        title_detection=False,
+    )
+    tcfg = Config()
+    tcfg.use_gpu_inference = False
+    tcfg.use_coreml_encoder = False
+
+    rust_marks = parse_rust_marks(work_dir / "rust_marks.tsv")
+    rust_tempo: int | None = None
+    for mk in rust_marks:
+        if mk["kind"] == "tempo" and mk["page"] == 0:
+            rust_tempo = int(mk["extra"])
+            break
+
+    empty_pages: list[int] = []
+    pages_voices: list[tuple[int, list[list[EncodedSymbol]]]] = []
+    seg_staves_by_page: dict[int, list[dict]] = {}
+    spans_8va_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    detected_title = ""
+    ocr_tempo: int | None = None
+
+    for p_idx, page_path in enumerate(page_files):
+        bgr = cv2.imread(str(page_path), cv2.IMREAD_COLOR)
+        if bgr is None:
+            empty_pages.append(p_idx + 1)
+            continue
+
+        # Strip dark outer screenshot borders if present; rewrite cleaned PNG/PGM for homr
+        clean_path = page_path
+        if strip_dark_screenshot_borders_inplace(bgr):
+            clean_path = work_dir / f"clean-{p_idx:04d}.png"
+            cv2.imwrite(str(clean_path), bgr)
+
+        try:
+            multi_staffs, proc_img, dbg, _, _, to_in = detect_staffs_in_image(str(clean_path), cfg)
+            multi_staffs = repair_systems(dbg, multi_staffs)
+            v_list = sp.parse_staffs(dbg, multi_staffs, proc_img, tcfg, page_to_input_image=to_in)
+        except Exception as exc:
+            msg = str(exc)
+            if "No staffs found" in msg or "No noteheads or clefs found" in msg:
+                empty_pages.append(p_idx + 1)
+                continue
+            raise
+
+        has_notes_or_rests = any(
+            s.rhythm.startswith(("note", "rest")) or s.rhythm == "measureRest"
+            for v in v_list
+            for s in v
+        )
+        if not v_list or not has_notes_or_rests:
+            empty_pages.append(p_idx + 1)
+            continue
+
+        for v in v_list:
+            for sym in v:
+                sym.page_index = p_idx  # type: ignore[attr-defined]
+        pages_voices.append((p_idx, v_list))
+
+        # Extract 5-line SegNet staff geometry in original page coordinates
+        page_seg_staves: list[dict] = []
+        top_staves_for_8va: list[tuple[float, float, float, float, float]] = []
+        for sys_i, row in enumerate(multi_staffs):
+            for part_i, st_obj in enumerate(row.staffs):
+                st_mapped = st_obj.transform_coordinates(to_in)
+                bar_xs = [
+                    float(b.center[0])
+                    for b in getattr(st_mapped, "symbols", [])
+                    if type(b).__name__ == "BarLine"
+                ]
+                if st_obj.is_grandstaff:
+                    split_pair = st_obj.split()
+                    if split_pair is not None:
+                        u_st = split_pair[0].transform_coordinates(to_in)
+                        l_st = split_pair[1].transform_coordinates(to_in)
+                        for s_num, sub_st in ((1, u_st), (2, l_st)):
+                            sp_px = max(4.0, float(sub_st.max_y - sub_st.min_y) / 4.0)
+                            entry = {
+                                "sys_idx": sys_i,
+                                "part_idx": part_i,
+                                "staff_num": s_num,
+                                "x0": float(sub_st.min_x),
+                                "x1": float(sub_st.max_x),
+                                "top": float(sub_st.min_y),
+                                "bot": float(sub_st.max_y),
+                                "mid_y": 0.5 * float(sub_st.min_y + sub_st.max_y),
+                                "space": sp_px,
+                                "bar_xs": bar_xs,
+                            }
+                            page_seg_staves.append(entry)
+                            if part_i == 0 and s_num == 1:
+                                top_staves_for_8va.append(
+                                    (entry["x0"], entry["x1"], entry["top"], entry["bot"], sp_px)
+                                )
+                        continue
+                sp_px = max(4.0, float(st_mapped.max_y - st_mapped.min_y) / 4.0)
+                entry = {
+                    "sys_idx": sys_i,
+                    "part_idx": part_i,
+                    "staff_num": 1,
+                    "x0": float(st_mapped.min_x),
+                    "x1": float(st_mapped.max_x),
+                    "top": float(st_mapped.min_y),
+                    "bot": float(st_mapped.max_y),
+                    "mid_y": 0.5 * float(st_mapped.min_y + st_mapped.max_y),
+                    "space": sp_px,
+                    "bar_xs": bar_xs,
+                }
+                page_seg_staves.append(entry)
+                if part_i == 0:
+                    top_staves_for_8va.append(
+                        (entry["x0"], entry["x1"], entry["top"], entry["bot"], sp_px)
+                    )
+
+        seg_staves_by_page[p_idx] = page_seg_staves
+        gray_page = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        spans_8va_by_page[p_idx] = detect_8va_spans_on_page(gray_page, top_staves_for_8va)
+
+        if len(pages_voices) == 1 and top_staves_for_8va:
+            first_top = top_staves_for_8va[0]
+            detected_title, ocr_tempo = detect_header_title_and_ocr_tempo(
+                bgr,
+                top_staff_y=first_top[2],
+                space=first_top[4],
+                need_tempo=(rust_tempo is None),
+            )
+
+    if not pages_voices:
+        Path(ns.meta_out).write_text(
+            json.dumps(
+                {"empty_score": True, "empty_pages": empty_pages, "has_explicit_time": True}
+            ),
+            encoding="utf-8",
+        )
+        return 2
+
+    # Stitch voices across pages
+    part_counts = {len(v_list) for _, v_list in pages_voices}
+    n_parts = max(part_counts)
+    combined_voices: list[list[EncodedSymbol]] = [[] for _ in range(n_parts)]
+    for seq_i, (_, v_list) in enumerate(pages_voices):
+        for vi in range(min(n_parts, len(v_list))):
+            if seq_i > 0 and combined_voices[vi]:
+                # Replace trailing newline of previous page with explicit page-break newline
+                if combined_voices[vi][-1].rhythm == "newline":
+                    combined_voices[vi][-1].is_page_break = True  # type: ignore[attr-defined]
+                else:
+                    pb = EncodedSymbol("newline")
+                    pb.is_page_break = True  # type: ignore[attr-defined]
+                    combined_voices[vi].append(pb)
+            combined_voices[vi].extend(v_list[vi])
+
+    cleaned_voices = [clean_voice_tokens(v) for v in combined_voices]
+
+    has_explicit_time = any(
+        s.rhythm.startswith("timeSignature") for voice in cleaned_voices for s in voice
+    )
+    rec_warnings: list[str] = []
+    if not has_explicit_time and ns.opening_warning:
+        rec_warnings.append(ns.opening_warning)
+
+    final_bpm = rust_tempo if rust_tempo is not None else ocr_tempo
+    xml_args = XmlGeneratorArguments(metronome=final_bpm, tempo=final_bpm)
+    final_title = detected_title if detected_title else ns.default_title
+
+    root, _ = generate_clean_xml(
+        xml_args,
+        cleaned_voices,
+        title=final_title,
+        keep_imgpos=True,
+        allow_missing_meter=True,
+        recognition_warnings=rec_warnings,
+    )
+
+    apply_8va_spans_to_xml(root, spans_8va_by_page)
+    fuse_optical_directions(root, seg_staves_by_page, rust_marks)
+    strip_position_and_comment_metadata(root, strip_comments=True)
+
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        + ET.tostring(root, encoding="utf-8", xml_declaration=False)
+        + b"\n"
+    )
+    Path(ns.output).write_bytes(xml_bytes)
+
+    Path(ns.meta_out).write_text(
+        json.dumps(
+            {
+                "empty_score": False,
+                "empty_pages": empty_pages,
+                "has_explicit_time": has_explicit_time,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
