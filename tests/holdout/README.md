@@ -1,63 +1,63 @@
-# Проверка на новых партитурах
+# Holdout Score Evaluation
 
-Три короткие пьесы сочинены для этой проверки. В каждой четыре такта. В качестве эталона сохранён исходный MusicXML, из которого OpenSheetMusicDisplay с VexFlow отпечатал ноты. В PDF находится только изображение. Для повторной оценки нужны Python 3 и исполняемый файл конвертера.
+Three short four-measure pieces were composed specifically for this benchmark. The source MusicXML files used to render the notation via OpenSheetMusicDisplay and VexFlow are stored as ground truth, while the PDFs contain raster images only. Re-running the evaluation requires Python 3 and a built converter binary.
 
 ```sh
 python3 tests/holdout/evaluate.py /absolute/path/to/pdf-to-mxml
 python3 tests/holdout/evaluate.py /absolute/path/to/pdf-to-mxml --details
 ```
 
-Команды запускают из каталога проекта. Оценщик запускает программу в отдельной временной папке с пустым PATH. Параметр `--details` показывает каждый пропущенный и лишний элемент в JSON. В каталоге `tests/holdout` команда `shasum -a 256 -c SHA256SUMS` сверяет изображения, эталоны и оценщик.
+Run these commands from the project root. The evaluator invokes the converter inside an isolated temporary directory with an empty `PATH`. Passing `--details` outputs every missing and extra event in JSON format. Inside `tests/holdout`, run `shasum -a 256 -c SHA256SUMS` to verify the integrity of the PDFs, reference MusicXML files, and evaluator script.
 
-| Пьеса | Что напечатано | Нот / пауз |
+| Piece | Engraved Content | Notes / Rests |
 |---|---|---:|
-| Lantern | Скрипичный ключ, один бемоль, 3/4, фразировочная лига, две динамические отметки | 12 / 1 |
-| Cedar | Басовый ключ, два диеза, 4/4, соединительная лига, две динамические отметки | 11 / 1 |
-| Weave | Фортепиано, до мажор, 4/4, аккорды, фразировочная лига, две динамические отметки, нажатие и снятие педали | 33 / 1 |
+| Lantern | Treble clef, one flat, 3/4, phrase slur, two dynamic markings | 12 / 1 |
+| Cedar | Bass clef, two sharps, 4/4, tie, two dynamic markings | 11 / 1 |
+| Weave | Piano grand staff, C major, 4/4, chords, phrase slur, two dynamic markings, pedal press and release | 33 / 1 |
 
-## Сравнение зафиксированных сборок
+## Comparison of Recorded Builds
 
-Для зачёта ноты должны совпасть партия, стан, порядковый номер такта, высота с учётом альтерации, начало и длительность. Время измеряется точными долями четверти. Каждый звук аккорда учитывается отдельно. Оценка пауз использует те же поля времени и расположения. Для каждого конца лиги сверяются тип, положение и высота связанной ноты. Динамика и педаль сверяются по типу и положению. Проверка не сопоставляет идентификаторы голосов или номера параллельных лиг.
+For a note to count as a true positive, its part, staff, measure number, pitch (including alteration), onset, and duration must all match exactly. Timing is measured in exact quarter-note fractions, and each note of a chord is scored individually. Rests are scored using the same location and timing fields. Each slur or tie endpoint is matched by type, position, and pitch of the attached note. Dynamics and pedal markings are matched by type and position. Voice identifiers and parallel slur numbers are not compared.
 
-| Показатель | Эталон | 0.2 совпало / пропущено / лишнее | 0.3 и 0.3.1 совпало / пропущено / лишнее | 0.4.0 совпало / пропущено / лишнее |
+| Metric | Reference | 0.2 TP / FN / FP | 0.3 & 0.3.1 TP / FN / FP | 0.4.0+ TP / FN / FP |
 |---|---:|---:|---:|---:|
-| Ноты | 56 | 27 / 29 / 29 | 29 / 27 / 27 | **56 / 0 / 0** |
-| Паузы | 3 | 3 / 0 / 0 | 3 / 0 / 0 | **3 / 0 / 0** |
-| Концы фразировочных лиг | 4 | 0 / 4 / 0 | 0 / 4 / 2 | **4 / 0 / 0** |
-| Концы соединительных лиг | 2 | 0 / 2 / 0 | 0 / 2 / 2 | **2 / 0 / 0** |
-| Динамические отметки | 6 | 0 / 6 / 0 | 4 / 2 / 2 | **6 / 0 / 0** |
-| Нажатие и снятие педали | 2 | 0 / 2 / 0 | 2 / 0 / 0 | **2 / 0 / 0** |
+| Notes | 56 | 27 / 29 / 29 | 29 / 27 / 27 | **56 / 0 / 0** |
+| Rests | 3 | 3 / 0 / 0 | 3 / 0 / 0 | **3 / 0 / 0** |
+| Phrase slur endpoints | 4 | 0 / 4 / 0 | 0 / 4 / 2 | **4 / 0 / 0** |
+| Tie endpoints | 2 | 0 / 2 / 0 | 0 / 2 / 2 | **2 / 0 / 0** |
+| Dynamic markings | 6 | 0 / 6 / 0 | 4 / 2 / 2 | **6 / 0 / 0** |
+| Pedal press & release | 2 | 0 / 2 / 0 | 2 / 0 / 0 | **2 / 0 / 0** |
 
-| Пьеса | Эталонных нот | 0.2 совпало / пропущено / лишнее | 0.3 и 0.3.1 совпало / пропущено / лишнее | 0.4.0 совпало / пропущено / лишнее |
+| Piece | Reference Notes | 0.2 TP / FN / FP | 0.3 & 0.3.1 TP / FN / FP | 0.4.0+ TP / FN / FP |
 |---|---:|---:|---:|---:|
 | Lantern | 12 | 2 / 10 / 11 | 3 / 9 / 10 | **12 / 0 / 0** (`structure exact`) |
 | Cedar | 11 | 3 / 8 / 8 | 3 / 8 / 8 | **11 / 0 / 0** (`structure exact`) |
 | Weave | 33 | 22 / 11 / 10 | 23 / 10 / 9 | **33 / 0 / 0** (`structure exact`) |
 
-Все три сборки разделили четыре такта Cedar на шесть, пропустили размер в Lantern и Weave и определили один диез в Weave. Эти три чистых односистемных примера дают прямую проверку на другом нотном движке. По ним нельзя оценить общую точность на издательских партитурах, рукописях, фотографиях и многостраничных сканах.
+Earlier purely optical builds (0.2–0.3.1) split Cedar's four measures into six, missed the meter in Lantern and Weave, and detected one sharp in Weave. Starting in 0.4.0, the hybrid SegNet + TrOMR + Rust optical pipeline matches every event and structural attribute exactly. Note that these three clean single-system engravings test cross-engine generalization; they do not by themselves measure overall accuracy on commercial publisher engravings, manuscripts, camera photos, or multi-page scans.
 
-## Происхождение данных
+## Data Provenance
 
-Авторские эталоны и три окончательных PDF зафиксированы до первого запуска обоих первоначально сравнивавшихся конвертеров. Контрольные суммы были сообщены отдельно до распознавания. Для печати использована локальная сборка OpenSheetMusicDisplay/VexFlow с SHA-256 `f36574f6232fca6a3b534bffc9e54aa01dccc9484859fde552ca41cf22d632cd`. Рисование выполняли Node и Skia через Canvas, при ширине контейнера 1120 пикселей и масштабе устройства 2. Итоговый нотный стан размещён на белой странице. Изображения сохранены в PDF с разрешением 270 dpi. Ручная проверка оттисков выполнена до распознавания. Оригинальные эталоны и растровые PDF можно распространять с проектом. Партитуры пользователя, шрифты и программный код нотного движка в комплекте отсутствуют.
+The reference MusicXML scores and final raster PDFs were frozen before running either of the originally compared builds, and their checksums were recorded prior to recognition. Rendering used a local OpenSheetMusicDisplay/VexFlow bundle with SHA-256 `f36574f6232fca6a3b534bffc9e54aa01dccc9484859fde552ca41cf22d632cd`, rasterized via Node and Skia Canvas at a container width of 1120 px and device scale factor 2 onto white pages saved as 270 dpi PDFs. Each engraving was visually inspected before evaluation. The original reference scores and raster PDFs are redistributable with the project; no user scores, third-party fonts, or engraving-engine code are included.
 
-| Версия | SHA-256 исполняемого файла |
+| Version | Binary SHA-256 |
 |---|---|
 | 0.2 | `6a80b37eaecae3ee2207bf2f3bc9098f44a36b91ed66ef377fc9d4217da7c903` |
 | 0.3 | `1b64756172af36124dd121b4d4cd900cd6c55eaa7cb4c23d59a287b9f225e3d6` |
-| 0.3.1 из итогового архива для Mac | `1a33a6822959d9dae232a14cca1d89841980890ab26cf089781d28913658a84d` |
+| 0.3.1 (macOS release archive) | `1a33a6822959d9dae232a14cca1d89841980890ab26cf089781d28913658a84d` |
 
-После публикации эти примеры становятся регрессионным набором. Для следующей независимой оценки потребуются новые партитуры.
+Once published, these pieces serve as a regression suite; future independent evaluations require newly unseen scores.
 
-## Дополнительная проверка на изданных произведениях
+## Historical Baseline on Published Editions (0.2 / 0.3.1)
 
-Для пьесы «К Элизе» использован опубликованный PDF фортепианной аранжировки Эда Мьюрхеда и соответствующий ему нотный текст. Для двух пьес Сати первые восемь тактов MusicXML заново напечатаны через OpenSheetMusicDisplay и сохранены в виде растровых PDF. Это проверка двух новых фрагментов в таком наборе. Качество на исходных издательских PDF Сати не измерялось. Выбор пьес и фрагментов сделан до получения результатов.
+For *Für Elise*, the published PDF of Ed Muirhead's piano arrangement was compared against its corresponding MusicXML transcription. For two Satie pieces, the opening eight measures of Mutopia MusicXML were re-engraved through OpenSheetMusicDisplay and saved as raster PDFs (quality on original publisher PDFs of Satie was not measured here). Piece and excerpt selection was fixed prior to evaluation.
 
-| Материал | Нот в эталоне | 0.2 совпало / пропущено / лишнее | 0.3.1 совпало / пропущено / лишнее |
+| Excerpt | Reference Notes | 0.2 TP / FN / FP | 0.3.1 TP / FN / FP |
 |---|---:|---:|---:|
-| «К Элизе», вся страница | 150 | 49 / 101 / 101 | 71 / 79 / 79 |
-| Гноссиенна № 1, начало | 80 | 1 / 79 / 80 | 1 / 79 / 80 |
-| Гимнопедия № 1, начало | 41 | 3 / 38 / 36 | 4 / 37 / 35 |
+| *Für Elise*, full page | 150 | 49 / 101 / 101 | 71 / 79 / 79 |
+| *Gnossienne No. 1*, opening | 80 | 1 / 79 / 80 | 1 / 79 / 80 |
+| *Gymnopédie No. 1*, opening | 41 | 3 / 38 / 36 | 4 / 37 / 35 |
 
-Таблица учитывает точное время начала и длительность. При сравнении только высоты в нужной партии, на нужном стане и в нужном такте на «К Элизе» совпало 141 из 150 нот у версии 0.3.1. У Гноссиенны конвертер вывел 12 тактов на 8 групп эталонного MusicXML, у Гимнопедии — 9 тактов на 8. Сдвиг границы такта влияет на зачёт следующих нот.
+The table above requires exact onset and duration agreement. When comparing pitch only within the matching part, staff, and measure on *Für Elise*, version 0.3.1 matched 141 of 150 notes. On *Gnossienne No. 1* version 0.3.1 emitted 12 measures for 8 reference groups, and on *Gymnopédie No. 1* 9 measures for 8; any barline shift penalizes all subsequent measures under strict indexing.
 
-[PDF аранжировки Мьюрхеда](https://dundeepiano.co.uk/pdf/Fur_Elise.pdf) · [Гноссиенна в Mutopia](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2035) · [Гимнопедия в Mutopia](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=37)
+[Muirhead arrangement PDF](https://dundeepiano.co.uk/pdf/Fur_Elise.pdf) · [Gnossienne at Mutopia](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2035) · [Gymnopédie at Mutopia](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=37)

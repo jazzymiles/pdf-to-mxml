@@ -51,6 +51,7 @@ fn main() {
         "AppKit",
         "CoreGraphics",
         "CoreFoundation",
+        "ImageIO",
         "UniformTypeIdentifiers",
         "Foundation",
     ] {

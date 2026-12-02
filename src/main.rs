@@ -170,7 +170,7 @@ fn convert_score(
         .and_then(|v| v.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "mxml" | "musicxml" | "mxl") {
+    if !matches!(ext.as_str(), "mxml" | "musicxml" | "mxl" | "gp5") {
         return Err(crate::messages::extension().into());
     }
     let input = fs::canonicalize(input).map_err(crate::messages::open_input)?;
@@ -264,6 +264,7 @@ fn convert_score(
 
     let temp = || NamedTempFile::new_in(&parent).map_err(crate::messages::create_output);
     let mut xml = temp()?;
+    let gp5_tmp = if ext == "gp5" { Some(temp()?) } else { None };
     let meta_path = work_dir.path().join("meta.json");
     let title = input.file_stem().unwrap_or_default().to_string_lossy();
     let opening_warning = crate::messages::opening_meter_unknown();
@@ -279,6 +280,8 @@ fn convert_score(
     cmd.arg(&worker_script)
         .arg("--work-dir")
         .arg(work_dir.path())
+        .arg("--input-file")
+        .arg(&input)
         .arg("--output")
         .arg(xml.path())
         .arg("--meta-out")
@@ -292,6 +295,9 @@ fn convert_score(
         .env("HOMR_COREML_MODEL_CACHE_DIR", &coreml_cache)
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONDONTWRITEBYTECODE", "1");
+    if let Some(ref gp5_file) = gp5_tmp {
+        cmd.arg("--gp5-output").arg(gp5_file.path());
+    }
     if enhance {
         cmd.arg("--photo");
     }
@@ -326,6 +332,8 @@ fn convert_score(
         let mut archive = temp()?;
         write_mxl(&mut xml, &mut archive).map_err(crate::messages::compress)?;
         archive
+    } else if let Some(gp5_file) = gp5_tmp {
+        gp5_file
     } else {
         xml
     };

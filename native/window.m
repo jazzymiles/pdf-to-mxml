@@ -22,23 +22,43 @@ typedef uint8_t (*ProgressCallback)(void *, size_t, size_t, uint8_t);
 typedef char *(*Convert)(const char *, const char *, uint8_t, ProgressCallback, void *, uint8_t *, char **);
 typedef void (*FreeMessage)(char *);
 
+static BOOL isSupportedScoreURL(NSURL *url) {
+    if (!url || !url.isFileURL) return NO;
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDir] || isDir) return NO;
+    NSString *ext = url.pathExtension.lowercaseString;
+    if (ext.length == 0) return NO;
+    UTType *type = [UTType typeWithFilenameExtension:ext];
+    if (type && ([type conformsToType:UTTypePDF] || [type conformsToType:UTTypeImage])) return YES;
+    static NSSet<NSString *> *extra = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        extra = [NSSet setWithArray:@[
+            @"pdf", @"png", @"jpg", @"jpeg", @"jpe", @"jfif", @"webp", @"heic", @"heif",
+            @"avif", @"tif", @"tiff", @"bmp", @"gif", @"jp2", @"j2k", @"psd", @"tga",
+            @"ico", @"pbm", @"pgm", @"ppm", @"pnm", @"exr", @"qoi"
+        ]];
+    });
+    return [extra containsObject:ext];
+}
+
 @interface PDFDropView : NSView <NSDraggingDestination>
 @property(copy) BOOL (^canChoose)(void);
 @property(copy) void (^choose)(NSURL *);
 @end
 @implementation PDFDropView
-- (NSURL *)pdf:(id<NSDraggingInfo>)sender {
+- (NSURL *)scoreURL:(id<NSDraggingInfo>)sender {
     NSArray *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
     if (urls.count != 1) return nil;
     NSURL *url = urls.firstObject;
-    return [url.pathExtension.lowercaseString isEqualToString:@"pdf"] ? url : nil;
+    return isSupportedScoreURL(url) ? url : nil;
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    return self.canChoose() && [self pdf:sender] ? NSDragOperationCopy : NSDragOperationNone;
+    return self.canChoose() && [self scoreURL:sender] ? NSDragOperationCopy : NSDragOperationNone;
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSURL *url = [self pdf:sender];
+    NSURL *url = [self scoreURL:sender];
     if (!self.canChoose() || !url) return NO;
     self.choose(url);
     return YES;
@@ -100,9 +120,9 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
 }
 
 - (BOOL)application:(NSApplication *)sender openFile:(NSString *)path {
-    if (self.busy || self.window.attachedSheet ||
-        ![path.pathExtension.lowercaseString isEqualToString:@"pdf"]) return NO;
-    [self selectInput:[NSURL fileURLWithPath:path]];
+    NSURL *url = [NSURL fileURLWithPath:path];
+    if (self.busy || self.window.attachedSheet || !isSupportedScoreURL(url)) return NO;
+    [self selectInput:url];
     [self.window makeKeyAndOrderFront:nil];
     return YES;
 }
@@ -132,16 +152,16 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
     drop.choose = ^(NSURL *url){ [weakSelf selectInput:url]; };
     [drop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     self.window.contentView = drop;
-    [self place:[self label:L(@"Source PDF") size:13 weight:NSFontWeightSemibold] x:24 y:247 w:430 h:20];
-    self.filename = [self label:L(@"Drop a sheet music PDF here") size:14 weight:NSFontWeightRegular];
+    [self place:[self label:L(@"Source PDF or image") size:13 weight:NSFontWeightSemibold] x:24 y:247 w:430 h:20];
+    self.filename = [self label:L(@"Drop a sheet music PDF or image here") size:14 weight:NSFontWeightRegular];
     self.filename.lineBreakMode = NSLineBreakByTruncatingMiddle;
     [self place:self.filename x:24 y:212 w:340 h:24];
-    self.choose = [NSButton buttonWithTitle:L(@"Choose PDF…") target:self action:@selector(choosePDF:)];
+    self.choose = [NSButton buttonWithTitle:L(@"Choose File…") target:self action:@selector(choosePDF:)];
     [self place:self.choose x:380 y:209 w:148 h:32];
 
     [self place:[self label:L(@"Save as") size:13 weight:NSFontWeightSemibold] x:24 y:163 w:120 h:21];
     self.format = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    [self.format addItemsWithTitles:@[@"MusicXML (.mxml)", @"MusicXML (.musicxml)", L(@"Compressed MusicXML (.mxl)")]];
+    [self.format addItemsWithTitles:@[@"MusicXML (.mxml)", @"MusicXML (.musicxml)", L(@"Compressed MusicXML (.mxl)"), L(@"Guitar Pro 5 (.gp5)")]];
     [self place:self.format x:147 y:158 w:247 h:31];
 
     self.photoMode = [NSButton checkboxWithTitle:L(@"Enhance photographed pages") target:nil action:NULL];
@@ -201,7 +221,7 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
 
 - (void)choosePDF:(id)sender {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.allowedContentTypes = @[ UTTypePDF ];
+    panel.allowedContentTypes = @[ UTTypePDF, UTTypeImage ];
     panel.canChooseDirectories = NO;
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSModalResponseOK) return;
@@ -218,7 +238,7 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
 }
 
 - (void)saveScore:(id)sender {
-    NSArray<NSString *> *extensions = @[@"mxml", @"musicxml", @"mxl"];
+    NSArray<NSString *> *extensions = @[@"mxml", @"musicxml", @"mxl", @"gp5"];
     NSString *extension = extensions[self.format.indexOfSelectedItem];
     NSString *stem = self.input.lastPathComponent.stringByDeletingPathExtension;
     NSURL *directory = self.input.URLByDeletingLastPathComponent;
@@ -230,7 +250,8 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
     panel.title = L(@"Save Score");
     panel.nameFieldStringValue = name;
     panel.directoryURL = directory;
-    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:extension]];
+    UTType *outType = [UTType typeWithFilenameExtension:extension] ?: UTTypeData;
+    panel.allowedContentTypes = @[outType];
     panel.extensionHidden = NO;
     panel.delegate = self;
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
@@ -240,7 +261,7 @@ static uint8_t updateProgress(void *context, size_t page, size_t total, uint8_t 
 
 - (void)showError:(NSString *)message {
     NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = L(@"Couldn’t convert the PDF");
+    alert.messageText = L(@"Couldn’t convert the file");
     alert.informativeText = message;
     [alert addButtonWithTitle:L(@"Close")];
     [alert beginSheetModalForWindow:self.window completionHandler:nil];

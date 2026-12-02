@@ -1,32 +1,34 @@
-# PDF → MusicXML
+# PDF / Image → MusicXML & Guitar Pro 5
 
-Самостоятельное приложение для macOS, которое распознаёт печатные ноты из PDF, включая фотографии и сканы низкого качества. Приложение работает полностью локально без обращения к сети: интерфейс построен на AppKit, растеризацию PDF выполняет системный CoreGraphics, а гибридный движок OMR сочетает нейросетевую сегментацию и визуальный трансформер (`homr` SegNet + TrOMR на ONNX Runtime / CoreML), полифонический символьный постпроцессор и оптические детекторы исполнительских штрихов на Rust.
+A standalone macOS application that recognizes **standard printed sheet music, guitar/bass tablature, and chord sheets** from **PDFs and any image format** (`PNG`, `JPEG`, `WebP`, `HEIC`/`HEIF`, `AVIF`, multi-page `TIFF`, `BMP`, `GIF`, `JP2`, `PSD`, `PNM`/`PGM`/`PPM`), including browser/mobile screenshots (with transparent backgrounds, dark-mode themes, or colored playhead cursors), smartphone photos (with automatic EXIF orientation), and low-quality scans. Everything runs completely offline with no network access: the interface is built with AppKit, PDF and image decoding uses native CoreGraphics / ImageIO, and the hybrid OMR engine combines neural staff segmentation and a visual transformer (`homr` SegNet + TrOMR on ONNX Runtime / CoreML), a dedicated optical tablature & chord-sheet transcriber (`RapidOCR` + stem/rhythm analysis), a polyphonic symbolic post-processor, and optical performance-mark detectors written in Rust.
 
-Интерфейс, диалоги и сообщения проверки следуют языку приложения в macOS. Доступны английский и русский. Если предпочтительные языки не поддерживаются, используется английский.
+The interface, dialogs, and verification messages follow the app language configured in macOS. English and Russian are included; if preferred languages are unsupported, English is used.
 
-## Как преобразовать партитуру
+## Converting a Score
 
-1. Распакуйте архив и откройте **PDF to MusicXML.app**. Приложение можно перенести в «Программы».
-2. Перетащите PDF в окно или нажмите **Выбрать PDF…**. Для страницы с тенью или перспективным наклоном включите **Улучшить фото страниц** — страницы проходят выравнивание фона, перспективное распрямление линий нотоносцев и удаление тёмных рамок скана.
-3. Укажите формат и нажмите **Распознать…**. Выберите папку и имя результата.
-4. Кнопка **Показать в Finder** выделит сохранённый файл. Если начальный размер такта отсутствует на странице или страница не содержит нот, появится кнопка **Что проверить**. Эти сообщения также записываются в метаданные MusicXML.
+1. Extract the archive and open **PDF to MusicXML.app**. You can move the app to **Applications**.
+2. Drag a PDF or image into the window or click **Choose File…**. For pages with shadows or perspective tilt, enable **Enhance photographed pages** — pages undergo background illumination leveling, perspective staff-line straightening, and dark scan-border removal.
+3. Choose an output format and click **Recognize…**. Select a destination folder and filename.
+4. Click **Show in Finder** to reveal the saved file. If the opening time signature is missing on the page or a page contains no notes, a **Review notes** button appears. Those messages are also recorded in the MusicXML metadata.
 
-| Формат | Результат |
+| Format | Output |
 | --- | --- |
-| `.musicxml` | MusicXML 4.0 для обмена с нотными редакторами |
-| `.mxml` | Тот же документ с коротким расширением |
-| `.mxl` | Сжатая партитура с манифестом MusicXML |
+| `.musicxml` | Uncompressed MusicXML 4.0 for notation editors (MuseScore, Finale, Sibelius, Dorico, Guitar Pro) |
+| `.mxml` | The same MusicXML 4.0 document with a short extension |
+| `.mxl` | Compressed MusicXML archive with container manifest |
+| `.gp5` | Binary Guitar Pro 5.10 project (`FICHIER GUITAR PRO v5.10`) with tunings, capo, fret/string positions, ties, dead/ghost notes, chord names, and tempo |
 
-В окне виден номер обрабатываемой страницы. Кнопка **Отменить** останавливает преобразование. При совпадении имён диалог предложит свободное имя. Движок публикует результат только после успешной записи.
+The window shows the page currently being processed. Click **Cancel** to stop conversion. When a filename already exists, the save dialog suggests an available name. Output is published atomically only after writing succeeds.
 
-## Что распознаётся
+## What Is Recognized
 
-- **Ноты, аккорды, многоголосие и межстановые переходы**: многоголосные фортепианные фактуры (до 4 голосов на партию), аккорды в каноническом восходящем порядке высот, форшлаги, триоли и смешанные группировки, точки, акценты, стаккато, ферматы.
-- **Ключи, тональности и размеры (включая смены внутри произведения)**: скрипичный, басовый, альтовый и теноровый ключи, знаки при ключе и случайные знаки альтерации, простые и сложные размеры, а также репризы (`|: ... :|`) и вольты (`1.`, `2.`).
-- **Исполнительские и динамические обозначения**: фразировочные и связующие лиги (`<slur>`, `<tie>`/`<tied>`), динамика (`ppp`–`fff`, `sfz`, `fp`), вилки крещендо и диминуэндо (`<wedge>`), знаки и скобки педали (`Ped.`, `*`, `Sost.`), переносы на октаву (`8va` → `<octave-shift>`), метрономические обозначения четверти (`<metronome>` + `<sound tempo="..."/>`).
-- **Многостраничные PDF и ансамбли**: страницы склеиваются в единую партитуру MusicXML 4.0 с сохранением связующих лиг и нумерации тактов; ансамблевые системы из трёх и более станов разбиваются на отдельные партии.
+- **Notes, chords, polyphony, and cross-staff passages**: polyphonic piano textures (up to 4 voices per part), chords in canonical ascending pitch order, grace notes, tuplets and mixed beaming, augmentation dots, accents, staccato, and fermatas.
+- **Clefs, key signatures, and time signatures (including mid-piece changes)**: treble, bass, alto, and tenor clefs, key signatures and accidentals, simple and compound meters, as well as repeat barlines (`|: ... :|`) and first/second endings (`1.`, `2.`).
+- **Expression, articulation, and tempo markings**: phrase slurs and ties (`<slur>`, `<tie>`/`<tied>`), dynamics (`ppp`–`fff`, `sfz`, `fp`), crescendo and diminuendo hairpins (`<wedge>`), damper and sostenuto pedal marks and brackets (`Ped.`, `*`, `Sost.`), octave shifts (`8va` → `<octave-shift>`), and quarter-note metronome markings (`<metronome>` + `<sound tempo="..."/>`).
+- **Multi-page documents and ensembles**: multi-page PDFs and multi-frame TIFFs are stitched into a single MusicXML 4.0 score while preserving cross-page ties and measure numbering; ensemble systems of three or more joined staves are split into separate parts.
+- **Guitar & bass tablatures and chord sheets (automatic mode)**: graphical 6-line tabs with rhythm stems (Guitar Pro, Songsterr, Ultimate Guitar Pro in light or dark mode), hybrid 5-line staff + 6-line TAB guitar scores (including multi-guitar ensembles), monospace/ASCII dashed tabs (`e|---...---|`, including wrapped mobile layouts), and chord-over-lyrics / strumming sheets with custom voicings (`DADGAD`, Drop D, `Eb` half-step down, `Capo`, `BPM`).
 
-## Сборка и проверка
+## Building and Verification
 
 ```sh
 sh scripts/setup-omr-runtime.sh
@@ -35,13 +37,15 @@ python3 tests/holdout/evaluate.py target/release/pdf-to-mxml
 sh scripts/package-macos.sh
 ```
 
-Запуск из терминала:
+Command-line usage:
 
 ```sh
-target/release/pdf-to-mxml "Партитура.pdf" "Ноты.musicxml"
-target/release/pdf-to-mxml --photo "Снимки.pdf" "Ноты.mxl"
+target/release/pdf-to-mxml "Score.pdf" "Score.musicxml"
+target/release/pdf-to-mxml "Tab_Screenshot.png" "Tab.gp5"
+target/release/pdf-to-mxml "Tab_Screenshot.webp" "Tab.musicxml"
+target/release/pdf-to-mxml --photo "Phone_Photo.heic" "Score.mxl"
 ```
 
-## Проверка точности
+## Accuracy Benchmark
 
-На отложенном наборе [tests/holdout](tests/holdout/README.md) (`lantern`, `cedar`, `weave` — 56 нот, паузы, лиги, связки, динамика и педаль) версия **0.4.0** показывает **100% совпадение без ложных срабатываний** по всем категориям (`56/0/0` нот, `3/0/0` пауз, `4/0/0` лиг, `2/0/0` связок, `6/0/0` динамических знаков, `2/0/0` педалей, точная структура всех трёх пьес — против `29/56` нот и `0/6` лиг у версии 0.3.1). На внешнем наборе фотографий и сканов низкого качества (`omr-benchmark` degraded photo scans, *Für Elise*, *Chopin Op. 28 No. 4*) средний строгий `F1` по нотам (высота + момент вступления + длительность) превышает **98.5%** (медиана **100%**).
+On the held-out benchmark in [tests/holdout](tests/holdout/README.md) (`lantern`, `cedar`, `weave` — 56 notes, rests, slurs, ties, dynamics, and pedal marks), version **0.4.0+** achieves **100% exact match with zero false positives** across all categories (`56/0/0` notes, `3/0/0` rests, `4/0/0` slurs, `2/0/0` ties, `6/0/0` dynamics, `2/0/0` pedals, and exact structure on all three pieces — compared to `29/56` notes and `0/6` slurs in version 0.3.1). On an external benchmark of degraded photo scans (`omr-benchmark`, *Für Elise*, *Chopin Op. 28 No. 4*), mean strict note `F1` (pitch + onset + duration) exceeds **98.5%** (median **100%**).

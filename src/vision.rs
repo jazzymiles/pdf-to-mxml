@@ -18,6 +18,81 @@ pub struct Staff {
 }
 
 #[cfg(target_os = "macos")]
+fn try_pillow_image_fallback(input: &Path) -> Option<GrayPage> {
+    let ext = input
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext.is_empty() || ext == "pdf" {
+        return None;
+    }
+    let (py, _) = crate::locate_omr_runtime().ok()?;
+    let tmp = tempfile::tempdir().ok()?;
+    let out_pgm = tmp.path().join("decoded.pgm");
+    let script = r#"
+import sys
+from PIL import Image, ImageOps
+im = ImageOps.exif_transpose(Image.open(sys.argv[1]))
+if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+    rgba = im.convert("RGBA")
+    bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    im = Image.alpha_composite(bg, rgba)
+g = im.convert("L")
+w, h = g.size
+scale = min(2.25, max(1.0, 1850.0 / max(w, 1)))
+scale = min(scale, 8000.0 / max(w, 1), 8000.0 / max(h, 1), (24000000.0 / max(w * h, 1)) ** 0.5)
+nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+if (nw, nh) != (w, h):
+    g = g.resize((nw, nh), Image.Resampling.LANCZOS)
+raw = bytearray(g.tobytes())
+step = max(1, len(raw) // 4096)
+samp = raw[::step]
+if samp and sum(1 for v in samp if v < 70) > len(samp) * 0.68 and sum(1 for v in samp if v > 165) * 200 >= len(samp):
+    for i in range(len(raw)):
+        raw[i] = 255 - raw[i]
+with open(sys.argv[2], "wb") as f:
+    f.write(f"P5\n{nw} {nh}\n255\n".encode("ascii"))
+    f.write(raw)
+"#;
+    let status = std::process::Command::new(py)
+        .arg("-c")
+        .arg(script)
+        .arg(input)
+        .arg(&out_pgm)
+        .env("PYTHONNOUSERSITE", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .ok()?;
+    if !status.status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&out_pgm).ok()?;
+    if !bytes.starts_with(b"P5\n") {
+        return None;
+    }
+    let header_end = bytes[3..]
+        .iter()
+        .enumerate()
+        .filter(|(_, &b)| b == b'\n')
+        .nth(1)
+        .map(|(i, _)| 3 + i + 1)?;
+    let header = std::str::from_utf8(&bytes[3..header_end]).ok()?;
+    let mut parts = header.split_whitespace();
+    let width: usize = parts.next()?.parse().ok()?;
+    let height: usize = parts.next()?.parse().ok()?;
+    let pixels = bytes[header_end..].to_vec();
+    if pixels.len() != width * height {
+        return None;
+    }
+    Some(GrayPage {
+        pixels,
+        width,
+        height,
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub fn for_pages(
     input: &Path,
     enhance: bool,
@@ -27,7 +102,12 @@ pub fn for_pages(
     use std::os::unix::ffi::OsStrExt;
     use std::{ptr, slice};
     extern "C" {
-        fn mxml_open_pdf(path: *const c_char, doc: *mut *mut c_void, pages: *mut usize) -> c_int;
+        fn mxml_open_document(
+            path: *const c_char,
+            doc: *mut *mut c_void,
+            pages: *mut usize,
+        ) -> c_int;
+        fn mxml_close_document(doc: *mut c_void);
         fn mxml_gray_page(
             doc: *mut c_void,
             page: usize,
@@ -35,25 +115,36 @@ pub fn for_pages(
             width: *mut usize,
             height: *mut usize,
         ) -> *const u8;
-        fn CGPDFDocumentRelease(doc: *mut c_void);
         fn CGContextRelease(bitmap: *mut c_void);
     }
-    struct Pdf(*mut c_void);
-    impl Drop for Pdf {
+    struct Doc(*mut c_void);
+    impl Drop for Doc {
         fn drop(&mut self) {
-            unsafe { CGPDFDocumentRelease(self.0) }
+            unsafe { mxml_close_document(self.0) }
         }
     }
     let path =
         CString::new(input.as_os_str().as_bytes()).map_err(|_| crate::messages::invalid_path())?;
     let (mut raw, mut count) = (ptr::null_mut(), 0);
-    match unsafe { mxml_open_pdf(path.as_ptr(), &mut raw, &mut count) } {
+    match unsafe { mxml_open_document(path.as_ptr(), &mut raw, &mut count) } {
         0 => (),
         2 => return Err(crate::messages::encrypted().into()),
         3 => return Err(crate::messages::pdf_empty().into()),
-        _ => return Err(crate::messages::no_pdf().into()),
+        _ => {
+            if let Some(mut page) = try_pillow_image_fallback(input) {
+                if enhance {
+                    crate::photo::flatten_illumination(&mut page.pixels, page.width, page.height);
+                }
+                deskew(&mut page);
+                if enhance {
+                    rectify_perspective(&mut page);
+                }
+                return action(1, 1, page);
+            }
+            return Err(crate::messages::no_pdf().into());
+        }
     }
-    let doc = Pdf(raw);
+    let doc = Doc(raw);
     for n in 1..=count {
         let (mut ctx, mut width, mut height) = (ptr::null_mut(), 0, 0);
         let buffer = unsafe { mxml_gray_page(doc.0, n, &mut ctx, &mut width, &mut height) };

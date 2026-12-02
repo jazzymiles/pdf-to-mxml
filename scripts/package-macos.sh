@@ -5,12 +5,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 cd "$(dirname "$0")/.."
 if [ "$(uname -s)" != Darwin ]; then
-    echo "Для сборки приложения нужен macOS." >&2
+    echo "Building the macOS app bundle requires macOS." >&2
     exit 1
 fi
 
 if [ ! -x "omr-runtime/bin/python" ]; then
-    echo "Отсутствует локальный OMR-рантайм в omr-runtime/." >&2
+    echo "Local OMR runtime missing in omr-runtime/. Run sh scripts/setup-omr-runtime.sh first." >&2
     exit 1
 fi
 

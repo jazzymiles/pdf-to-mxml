@@ -1,10 +1,11 @@
 "Recognizing page %zu of %zu" = "Recognizing page %zu of %zu";
 "Saving score…" = "Saving score…";
-"Source PDF" = "Source PDF";
-"Drop a sheet music PDF here" = "Drop a sheet music PDF here";
-"Choose PDF…" = "Choose PDF…";
+"Source PDF or image" = "Source PDF or image";
+"Drop a sheet music PDF or image here" = "Drop a sheet music PDF or image here";
+"Choose File…" = "Choose File…";
 "Save as" = "Save as";
 "Compressed MusicXML (.mxl)" = "Compressed MusicXML (.mxl)";
+"Guitar Pro 5 (.gp5)" = "Guitar Pro 5 (.gp5)";
 "Enhance photographed pages" = "Enhance photographed pages";
 "Corrects uneven lighting and page perspective." = "Corrects uneven lighting and page perspective.";
 "Show in Finder" = "Show in Finder";
@@ -19,7 +20,7 @@
 "Select All" = "Select All";
 "A file with this name already exists. Choose a different name." = "A file with this name already exists. Choose a different name.";
 "Save Score" = "Save Score";
-"Couldn’t convert the PDF" = "Couldn’t convert the PDF";
+"Couldn’t convert the file" = "Couldn’t convert the file";
 "Close" = "Close";
 "Canceling recognition…" = "Canceling recognition…";
 "Recognizing notes…" = "Recognizing notes…";

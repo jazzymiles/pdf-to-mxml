@@ -40,6 +40,8 @@ from postprocess_omr import (  # noqa: E402
     generate_clean_xml,
     strip_position_and_comment_metadata,
 )
+from gp5_writer import write_musicxml_to_gp5  # noqa: E402
+from tab_recognizer import try_recognize_tab_or_chords  # noqa: E402
 
 # Silence upstream homr progress chatter
 sl.eprint = lambda *a, **k: None
@@ -199,11 +201,49 @@ def detect_header_title_and_ocr_tempo(
     return best_title, detected_bpm
 
 
+def _load_tab_candidate_pages(
+    input_file: str, page_files: list[Path], photo: bool
+) -> list[np.ndarray]:
+    """Load RGB/BGR pages for tab/chord detection (preferring original color image when single-page)."""
+    if input_file and not photo:
+        in_path = Path(input_file)
+        if in_path.is_file():
+            try:
+                with in_path.open("rb") as fh:
+                    magic = fh.read(5)
+                if magic != b"%PDF-":
+                    from PIL import Image, ImageOps
+
+                    with Image.open(in_path) as im:
+                        if getattr(im, "n_frames", 1) == 1:
+                            im_t = ImageOps.exif_transpose(im)
+                            if im_t.mode in ("RGBA", "LA") or (
+                                im_t.mode == "P" and "transparency" in im_t.info
+                            ):
+                                rgba = im_t.convert("RGBA")
+                                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                                rgb = Image.alpha_composite(bg, rgba).convert("RGB")
+                            else:
+                                rgb = im_t.convert("RGB")
+                            return [cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)]
+            except Exception:
+                pass
+
+    pages: list[np.ndarray] = []
+    for p in page_files:
+        bgr = cv2.imread(str(p), cv2.IMREAD_COLOR)
+        if bgr is not None:
+            pages.append(bgr)
+    return pages
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--meta-out", required=True)
+    parser.add_argument("--input-file", default="")
+    parser.add_argument("--gp5-output", default="")
     parser.add_argument("--default-title", default="")
     parser.add_argument("--opening-warning", default="")
     parser.add_argument("--photo", action="store_true")
@@ -219,6 +259,31 @@ def main() -> int:
             encoding="utf-8",
         )
         return 2
+
+    # Fast-path auto-detection for Guitar/Bass Tablature (graphical, hybrid, ASCII) & Chord Sheets.
+    # Returns None on standard 5-line sheet music so homr runs completely unchanged!
+    tab_candidates = _load_tab_candidate_pages(ns.input_file, page_files, ns.photo)
+    tab_root = try_recognize_tab_or_chords(tab_candidates, default_title=ns.default_title)
+    if tab_root is not None:
+        xml_bytes = (
+            b'<?xml version="1.0" encoding="UTF-8"?>\n'
+            + ET.tostring(tab_root, encoding="utf-8", xml_declaration=False)
+            + b"\n"
+        )
+        Path(ns.output).write_bytes(xml_bytes)
+        if ns.gp5_output:
+            write_musicxml_to_gp5(tab_root, ns.gp5_output)
+        Path(ns.meta_out).write_text(
+            json.dumps(
+                {
+                    "empty_score": False,
+                    "empty_pages": [],
+                    "has_explicit_time": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return 0
 
     # Defer voice cleanup until multi-page voices are stitched
     sp._clean_up_voice = lambda s: s
@@ -358,6 +423,32 @@ def main() -> int:
             )
 
     if not pages_voices:
+        # Rescue pass: if homr found zero 5-line clefs/notes, try OCR-forced tab/chord recognition
+        # (covers unusual cropped 4/5-line or proportional-font ASCII tabs & chord sheets).
+        rescue_root = try_recognize_tab_or_chords(
+            tab_candidates, default_title=ns.default_title, force_ocr_fallback=True
+        )
+        if rescue_root is not None:
+            xml_bytes = (
+                b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                + ET.tostring(rescue_root, encoding="utf-8", xml_declaration=False)
+                + b"\n"
+            )
+            Path(ns.output).write_bytes(xml_bytes)
+            if ns.gp5_output:
+                write_musicxml_to_gp5(rescue_root, ns.gp5_output)
+            Path(ns.meta_out).write_text(
+                json.dumps(
+                    {
+                        "empty_score": False,
+                        "empty_pages": [],
+                        "has_explicit_time": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return 0
+
         Path(ns.meta_out).write_text(
             json.dumps(
                 {"empty_score": True, "empty_pages": empty_pages, "has_explicit_time": True}
@@ -414,6 +505,8 @@ def main() -> int:
         + b"\n"
     )
     Path(ns.output).write_bytes(xml_bytes)
+    if ns.gp5_output:
+        write_musicxml_to_gp5(root, ns.gp5_output)
 
     Path(ns.meta_out).write_text(
         json.dumps(

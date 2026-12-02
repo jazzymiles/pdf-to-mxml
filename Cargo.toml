@@ -1,8 +1,8 @@
 [package]
 name = "pdf-to-mxml"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
-description = "Local PDF sheet music to MusicXML converter"
+description = "Local PDF and image sheet music & guitar tablature to MusicXML and Guitar Pro 5 converter"
 
 [dependencies]
 tempfile = "3.27"

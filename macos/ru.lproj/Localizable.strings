@@ -1,10 +1,11 @@
 "Recognizing page %zu of %zu" = "Распознавание · страница %zu из %zu";
 "Saving score…" = "Сохранение партитуры…";
-"Source PDF" = "Исходный PDF";
-"Drop a sheet music PDF here" = "Перетащите сюда PDF с нотами";
-"Choose PDF…" = "Выбрать PDF…";
+"Source PDF or image" = "Исходный PDF или изображение";
+"Drop a sheet music PDF or image here" = "Перетащите сюда PDF или изображение с нотами";
+"Choose File…" = "Выбрать файл…";
 "Save as" = "Сохранить как";
 "Compressed MusicXML (.mxl)" = "Сжатый MusicXML (.mxl)";
+"Guitar Pro 5 (.gp5)" = "Guitar Pro 5 (.gp5)";
 "Enhance photographed pages" = "Улучшить фото страниц";
 "Corrects uneven lighting and page perspective." = "Исправляет неравномерное освещение и перспективу страницы.";
 "Show in Finder" = "Показать в Finder";
@@ -19,7 +20,7 @@
 "Select All" = "Выбрать всё";
 "A file with this name already exists. Choose a different name." = "Файл с таким именем уже существует. Выберите другое имя.";
 "Save Score" = "Сохранить партитуру";
-"Couldn’t convert the PDF" = "Не удалось преобразовать PDF";
+"Couldn’t convert the file" = "Не удалось преобразовать файл";
 "Close" = "Закрыть";
 "Canceling recognition…" = "Отмена распознавания…";
 "Recognizing notes…" = "Распознавание нот…";

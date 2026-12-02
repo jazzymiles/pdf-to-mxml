@@ -56,16 +56,16 @@ macro_rules! formatted {
 }
 
 labels! {
-    usage: "Specify one PDF and optionally an output path. See --help.", "Укажите один PDF и, при необходимости, путь результата. См. --help.";
+    usage: "Specify one PDF or image file and optionally an output path. See --help.", "Укажите один PDF или файл изображения и, при необходимости, путь результата. См. --help.";
     cancelled: "Recognition cancelled.", "Распознавание отменено.";
-    extension: "Choose .mxml, .musicxml, or .mxl as the output format.", "Выберите формат .mxml, .musicxml или .mxl.";
+    extension: "Choose .mxml, .musicxml, .mxl, or .gp5 as the output format.", "Выберите формат .mxml, .musicxml, .mxl или .gp5.";
     missing_name: "Enter an output filename.", "Укажите имя результата.";
     no_pages: "The document contains no pages.", "В документе нет страниц.";
     panic: "Recognition stopped unexpectedly.", "Распознавание неожиданно завершилось.";
-    invalid_path: "The PDF path is invalid.", "Недопустимый путь PDF.";
+    invalid_path: "The input path is invalid.", "Недопустимый путь входного файла.";
     encrypted: "Open an unlocked copy of this PDF.", "Для чтения партитуры нужна копия PDF без пароля.";
     pdf_empty: "The PDF contains no pages.", "В PDF нет страниц.";
-    no_pdf: "Could not open the PDF.", "Не удалось открыть PDF.";
+    no_pdf: "Could not open the PDF or image file.", "Не удалось открыть PDF или файл изображения.";
     missing_staff: "Could not find the lower staff of a joined system.", "Не найдена нижняя строка объединённой системы.";
     bad_accidental: "An accidental could not be identified.", "Распознан неизвестный знак альтерации.";
     bad_key: "The detected key signature is unsupported.", "Распознана неподдерживаемая тональность.";
@@ -75,14 +75,15 @@ labels! {
     empty_score: "No notes or rests were recognized on any page.", "Ни на одной странице не распознаны ноты или паузы.";
     curve_overlap: "More than 16 simultaneous ties or slurs of one type. Check overlapping curves.", "Более 16 одновременных лиг одного типа: проверьте перекрывающиеся линии.";
     help:
-        "PDF → MusicXML\n  pdf-to-mxml                             Open the app\n  pdf-to-mxml [--photo] [--] INPUT.pdf [OUTPUT.mxml]\n\n--photo           Correct uneven lighting and perspective\nOutput formats    .mxml, .musicxml, .mxl\nBy default the score is saved next to the PDF. Choose a new filename if the destination already exists.",
-        "PDF → MusicXML
+        "PDF / Image → MusicXML & GP5\n  pdf-to-mxml                             Open the app\n  pdf-to-mxml [--photo] [--] INPUT.(pdf|png|jpg|webp|heic|tiff|...) [OUTPUT.(mxml|musicxml|mxl|gp5)]\n\n--photo           Correct uneven lighting and perspective\nInput formats     PDF, PNG, JPEG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, JP2, PNM (notes, guitar tabs & chords)\nOutput formats    .mxml, .musicxml, .mxl, .gp5\nBy default the score is saved next to the input file. Choose a new filename if the destination already exists.",
+        "PDF / Изображение → MusicXML и GP5
   pdf-to-mxml                            Открыть окно приложения
-  pdf-to-mxml [--photo] [--] ФАЙЛ.pdf [РЕЗУЛЬТАТ.mxml]
+  pdf-to-mxml [--photo] [--] ФАЙЛ.(pdf|png|jpg|webp|heic|tiff|...) [РЕЗУЛЬТАТ.(mxml|musicxml|mxl|gp5)]
 
 --photo           Исправлять освещение и перспективу на фотографиях страниц
-Форматы           .mxml, .musicxml, .mxl
-По умолчанию результат сохраняется рядом с PDF. Для существующего файла выберите новое имя.";
+Входные форматы   PDF, PNG, JPEG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, JP2, PNM (ноты, табулатуры и аккорды)
+Форматы вывода    .mxml, .musicxml, .mxl, .gp5
+По умолчанию результат сохраняется рядом с исходным файлом. Для существующего файла выберите новое имя.";
 }
 
 formatted! {
@@ -90,8 +91,8 @@ formatted! {
         "Unknown option {option}. See --help.",
         "Неизвестный параметр {option}. См. --help.";
     open_input(e):
-        "Could not open the PDF: {e}",
-        "Не удалось открыть PDF: {e}";
+        "Could not open the input file: {e}",
+        "Не удалось открыть входной файл: {e}";
     open_folder(e):
         "Could not open the output folder: {e}",
         "Не удалось открыть папку результата: {e}";

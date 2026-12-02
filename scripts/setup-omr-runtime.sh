@@ -33,7 +33,8 @@ uv pip install --python omr-runtime/bin/python \
     "homr==0.7.1" \
     "rapidocr==3.10.0" \
     "onnxruntime==1.32.0" \
-    "opencv-python-headless==4.14.0.94"
+    "opencv-python-headless==4.14.0.94" \
+    "pyguitarpro==0.11"
 
 # Pre-download SegNet and TrOMR ONNX weights for offline execution
 omr-runtime/bin/python - <<'PY'
