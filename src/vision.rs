@@ -18,6 +18,14 @@ pub struct Staff {
 }
 
 #[cfg(target_os = "macos")]
+fn doc_is_raster_image(input: &Path) -> bool {
+    !input
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+#[cfg(target_os = "macos")]
 fn try_pillow_image_fallback(input: &Path) -> Option<GrayPage> {
     let ext = input
         .extension()
@@ -93,6 +101,55 @@ with open(sys.argv[2], "wb") as f:
 }
 
 #[cfg(target_os = "macos")]
+fn mask_dark_outer_table_surround(pixels: &mut [u8], width: usize, height: usize) {
+    let total = width * height;
+    if width < 128 || height < 128 || pixels.len() != total {
+        return;
+    }
+    // Flood-fill dark pixels (< 105) connected to the outer 2px image border so a dark
+    // desk/piano background around a photographed sheet never skews deskew or illumination!
+    let mut visited = vec![false; total];
+    let mut stack = Vec::new();
+    let push_if_dark = |idx: usize, vis: &mut [bool], stk: &mut Vec<usize>| {
+        if !vis[idx] && pixels[idx] < 105 {
+            vis[idx] = true;
+            stk.push(idx);
+        }
+    };
+    for x in 0..width {
+        push_if_dark(x, &mut visited, &mut stack);
+        push_if_dark((height - 1) * width + x, &mut visited, &mut stack);
+    }
+    for y in 0..height {
+        push_if_dark(y * width, &mut visited, &mut stack);
+        push_if_dark(y * width + (width - 1), &mut visited, &mut stack);
+    }
+    let mut component = Vec::new();
+    while let Some(idx) = stack.pop() {
+        component.push(idx);
+        let x = idx % width;
+        let y = idx / width;
+        if x > 0 {
+            push_if_dark(idx - 1, &mut visited, &mut stack);
+        }
+        if x + 1 < width {
+            push_if_dark(idx + 1, &mut visited, &mut stack);
+        }
+        if y > 0 {
+            push_if_dark(idx - width, &mut visited, &mut stack);
+        }
+        if y + 1 < height {
+            push_if_dark(idx + width, &mut visited, &mut stack);
+        }
+    }
+    if component.len() * 200 >= total {
+        for idx in component {
+            pixels[idx] = 255;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn for_pages(
     input: &Path,
     enhance: bool,
@@ -132,12 +189,20 @@ pub fn for_pages(
         3 => return Err(crate::messages::pdf_empty().into()),
         _ => {
             if let Some(mut page) = try_pillow_image_fallback(input) {
-                if enhance {
-                    crate::photo::flatten_illumination(&mut page.pixels, page.width, page.height);
-                }
-                deskew(&mut page);
-                if enhance {
-                    rectify_perspective(&mut page);
+                let is_high_mp_camera_image = page.width > 2800 || page.height > 3700;
+                mask_dark_outer_table_surround(&mut page.pixels, page.width, page.height);
+                if !is_high_mp_camera_image {
+                    if enhance {
+                        crate::photo::flatten_illumination(
+                            &mut page.pixels,
+                            page.width,
+                            page.height,
+                        );
+                    }
+                    deskew(&mut page);
+                    if enhance {
+                        rectify_perspective(&mut page);
+                    }
                 }
                 return action(1, 1, page);
             }
@@ -157,7 +222,12 @@ pub fn for_pages(
         // Quartz allocates one tightly packed DeviceGray bitmap, bounded by 24 MP.
         let mut pixels = unsafe { slice::from_raw_parts(buffer, width * height) }.to_vec();
         unsafe { CGContextRelease(ctx) };
-        if enhance {
+        let is_high_mp_camera_image =
+            doc_is_raster_image(input) && (width > 2800 || height > 3700);
+        if doc_is_raster_image(input) {
+            mask_dark_outer_table_surround(&mut pixels, width, height);
+        }
+        if enhance && !is_high_mp_camera_image {
             crate::photo::flatten_illumination(&mut pixels, width, height);
         }
         let mut page = GrayPage {
@@ -165,9 +235,11 @@ pub fn for_pages(
             width,
             height,
         };
-        deskew(&mut page);
-        if enhance {
-            rectify_perspective(&mut page);
+        if !is_high_mp_camera_image {
+            deskew(&mut page);
+            if enhance {
+                rectify_perspective(&mut page);
+            }
         }
         action(n, count, page)?;
     }

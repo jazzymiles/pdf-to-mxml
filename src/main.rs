@@ -152,6 +152,80 @@ fn parse_worker_meta(meta_json: &str) -> (bool, Vec<usize>) {
     (has_explicit_time, empty_pages)
 }
 
+fn page_needs_photo_rectification(page: &vision::GrayPage) -> bool {
+    if page.width > 2800 || page.height > 3700 {
+        return true;
+    }
+    if page.width < 500 || page.height < 500 {
+        return false;
+    }
+    // Sample interior 64x64 cells (85th percentile = local paper luminance)
+    let x_pad = page.width / 16;
+    let y_pad = page.height / 16;
+    let cell = 64usize;
+    let mut levels = Vec::new();
+    let mut y = y_pad;
+    while y + cell <= page.height - y_pad {
+        let mut x = x_pad;
+        while x + cell <= page.width - x_pad {
+            let mut hist = [0u16; 256];
+            for row in y..y + cell {
+                let slice = &page.pixels[row * page.width + x..row * page.width + x + cell];
+                for &v in slice {
+                    hist[v as usize] += 1;
+                }
+            }
+            let target = (cell * cell * 85) / 100;
+            let mut acc = 0usize;
+            let mut lvl = 255u8;
+            for (i, &c) in hist.iter().enumerate() {
+                acc += c as usize;
+                if acc >= target {
+                    lvl = i as u8;
+                    break;
+                }
+            }
+            levels.push(lvl);
+            x += cell * 2;
+        }
+        y += cell * 2;
+    }
+    if levels.len() < 8 {
+        return false;
+    }
+    levels.sort_unstable();
+    let p15 = levels[levels.len() * 15 / 100];
+    let med = levels[levels.len() / 2];
+    let p90 = levels[levels.len() * 90 / 100];
+    med < 240 || p90.saturating_sub(p15) >= 18
+}
+
+fn reload_pgm_page(path: &Path) -> Option<vision::GrayPage> {
+    let bytes = fs::read(path).ok()?;
+    if !bytes.starts_with(b"P5\n") {
+        return None;
+    }
+    let header_end = bytes[3..]
+        .iter()
+        .enumerate()
+        .filter(|(_, &b)| b == b'\n')
+        .nth(1)
+        .map(|(i, _)| 3 + i + 1)?;
+    let header = std::str::from_utf8(&bytes[3..header_end]).ok()?;
+    let mut parts = header.split_whitespace();
+    let width: usize = parts.next()?.parse().ok()?;
+    let height: usize = parts.next()?.parse().ok()?;
+    let pixels = bytes[header_end..].to_vec();
+    if pixels.len() != width * height {
+        return None;
+    }
+    Some(vision::GrayPage {
+        pixels,
+        width,
+        height,
+    })
+}
+
 fn convert_score(
     input: &Path,
     output: &Path,
@@ -187,11 +261,17 @@ fn convert_score(
     }
 
     let (python_bin, worker_script) = locate_omr_runtime()?;
+    let rectifier_script = worker_script.with_file_name("photo_rectifier.py");
+    let coreml_cache = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| !h.as_os_str().is_empty())
+        .map(|h| h.join("Library/Caches/local.mxml.pdf-to-musicxml/coreml-segnet"))
+        .filter(|dir| fs::create_dir_all(dir).is_ok());
     let work_dir = tempfile::tempdir().map_err(crate::messages::create_output)?;
     let mut marks_tsv = String::new();
     let mut page_count = 0usize;
 
-    vision::for_pages(&input, enhance, |number, total, page| {
+    vision::for_pages(&input, enhance, |number, total, mut page| {
         let step = Progress::Page { number, total };
         checkpoint(step)?;
         let page_idx = page_count;
@@ -203,6 +283,25 @@ fn convert_score(
             .map_err(crate::messages::write_output)?;
         pgm.write_all(&page.pixels)
             .map_err(crate::messages::write_output)?;
+        drop(pgm);
+
+        if rectifier_script.exists() && page_needs_photo_rectification(&page) {
+            let cache_dir = coreml_cache
+                .clone()
+                .unwrap_or_else(|| work_dir.path().join("coreml_cache"));
+            let _ = Command::new(&python_bin)
+                .arg(&rectifier_script)
+                .arg(&pgm_path)
+                .env("HOME", work_dir.path())
+                .env("TMPDIR", work_dir.path())
+                .env("HOMR_COREML_MODEL_CACHE_DIR", &cache_dir)
+                .env("PYTHONNOUSERSITE", "1")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .output();
+            if let Some(rectified_page) = reload_pgm_page(&pgm_path) {
+                page = rectified_page;
+            }
+        }
 
         let staves = vision::staffs(&page);
         let mut recognized = Vec::with_capacity(staves.len());

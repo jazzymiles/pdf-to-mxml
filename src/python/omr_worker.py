@@ -119,6 +119,116 @@ def parse_rust_marks(tsv_path: Path) -> list[dict]:
 
 
 _METRONOME_OCR_RE = re.compile(r"^[√Jd♩0oOIl1|\s]*=\s*(\d{2,3})\b")
+_LEADING_DYN_RE = re.compile(r"^(?:ppp|pp|p|mp|mf|f|ff|fff|sfz|fp)\s+", re.IGNORECASE)
+
+_TEMPO_HEADINGS: dict[str, str] = {
+    "grave": "Grave",
+    "largo": "Largo",
+    "largo e mesto": "Largo e mesto",
+    "larghetto": "Larghetto",
+    "lento": "Lento",
+    "adagio": "Adagio",
+    "adagio sostenuto": "Adagio sostenuto",
+    "andante": "Andante",
+    "andante cantabile": "Andante cantabile",
+    "andante con moto": "Andante con moto",
+    "andantino": "Andantino",
+    "moderato": "Moderato",
+    "allegretto": "Allegretto",
+    "allegro": "Allegro",
+    "allegro moderato": "Allegro moderato",
+    "allegro vivace": "Allegro vivace",
+    "allegro assai": "Allegro assai",
+    "allegro ma non troppo": "Allegro ma non troppo",
+    "vivace": "Vivace",
+    "presto": "Presto",
+    "prestissimo": "Prestissimo",
+}
+
+_EXPRESSION_WORDS: dict[str, str] = {
+    "sempre legato": "sempre legato",
+    "semprelegato": "sempre legato",
+    "legato": "legato",
+    "espressivo": "espressivo",
+    "espfessivo": "espressivo",
+    "espresslvo": "espressivo",
+    "espress.": "espress.",
+    "espr.": "espr.",
+    "dolce": "dolce",
+    "cantabile": "cantabile",
+    "stretto": "stretto",
+    "stfetto": "stretto",
+    "cresc.": "cresc.",
+    "crescendo": "crescendo",
+    "dim.": "dim.",
+    "dlm.": "dim.",
+    "dimin.": "dimin.",
+    "diminuendo": "diminuendo",
+    "decresc.": "decresc.",
+    "smorz.": "smorz.",
+    "smmotz.": "smorz.",
+    "smotz.": "smorz.",
+    "smorzando": "smorzando",
+    "morendo": "morendo",
+    "perdendosi": "perdendosi",
+    "calando": "calando",
+    "rit.": "rit.",
+    "ritard.": "ritard.",
+    "ritardando": "ritardando",
+    "rall.": "rall.",
+    "rallentando": "rallentando",
+    "accel.": "accel.",
+    "accelerando": "accelerando",
+    "a tempo": "a tempo",
+    "rubato": "rubato",
+    "sostenuto": "sostenuto",
+    "sotto voce": "sotto voce",
+    "mezza voce": "mezza voce",
+    "leggiero": "leggiero",
+    "marcato": "marcato",
+    "pesante": "pesante",
+    "tranquillo": "tranquillo",
+    "agitato": "agitato",
+    "appassionato": "appassionato",
+    "grazioso": "grazioso",
+    "scherzando": "scherzando",
+    "con moto": "con moto",
+    "con brio": "con brio",
+    "con fuoco": "con fuoco",
+    "con espressione": "con espressione",
+    "piu mosso": "più mosso",
+    "più mosso": "più mosso",
+    "meno mosso": "meno mosso",
+    "poco a poco": "poco a poco",
+}
+
+_PED_OCR_RE = re.compile(r"^[prlt][ec][do0]\.?$", re.IGNORECASE)
+_RAPIDOCR_READER = None
+
+
+def _get_rapidocr_reader():
+    global _RAPIDOCR_READER
+    if _RAPIDOCR_READER is None:
+        from rapidocr import RapidOCR
+
+        _RAPIDOCR_READER = RapidOCR()
+        for handler in list(logging.root.handlers):
+            handler.setLevel(logging.ERROR)
+        for name in list(logging.root.manager.loggerDict):
+            if "rapidocr" in name.lower():
+                logging.getLogger(name).setLevel(logging.ERROR)
+    return _RAPIDOCR_READER
+
+
+def _normalize_title_spacing(txt: str) -> str:
+    txt = re.sub(r"\s+", " ", txt).strip()
+    # Restore space swallowed across paper-fold creases (e.g. "Prélude inE Minor" -> "Prélude in E Minor")
+    txt = re.sub(
+        r"\b(?!(?:Mc|Mac)\b)([a-zà-ÿ]{2,})([A-ZÀ-Ý])",
+        r"\1 \2",
+        txt,
+    )
+    return txt
 
 
 def detect_header_title_and_ocr_tempo(
@@ -126,20 +236,13 @@ def detect_header_title_and_ocr_tempo(
     top_staff_y: float,
     space: float,
     need_tempo: bool,
-) -> tuple[str, int | None]:
-    """Run RapidOCR strictly above the top staff to extract centered title & blurry metronome BPM."""
+) -> tuple[str, int | None, str]:
+    """Run RapidOCR strictly above the top staff to extract centered title, blurry BPM, & bold tempo heading."""
     crop_h = int(round(top_staff_y - 0.15 * space))
     if crop_h < max(20, int(round(1.4 * space))):
-        return "", None
+        return "", None, ""
 
-    from rapidocr import RapidOCR
-
-    reader = RapidOCR()
-    for handler in list(logging.root.handlers):
-        handler.setLevel(logging.ERROR)
-    for name in list(logging.root.manager.loggerDict):
-        if "rapidocr" in name.lower():
-            logging.getLogger(name).setLevel(logging.ERROR)
+    reader = _get_rapidocr_reader()
 
     above = bgr[:crop_h, :]
     pad_t, pad_b, pad_x = 32, 48, 32
@@ -148,12 +251,13 @@ def detect_header_title_and_ocr_tempo(
     )
     res = reader(padded)
     if not res or res.boxes is None or res.txts is None:
-        return "", None
+        return "", None, ""
 
     h_img, w_img = bgr.shape[:2]
     gray = cv2.cvtColor(above, cv2.COLOR_BGR2GRAY) if above.ndim == 3 else above
 
     detected_bpm: int | None = None
+    detected_tempo_word = ""
     title_candidates: list[tuple[float, str]] = []
 
     for box, text in zip(res.boxes, res.txts):
@@ -182,6 +286,17 @@ def detect_header_title_and_ocr_tempo(
                         detected_bpm = bpm
                 continue
 
+        # Left-aligned bold Italian tempo heading just above System 1 (e.g. "Largo", "Allegro")
+        t_clean = re.sub(r"\s+", " ", txt.strip(" .,;:-")).lower()
+        if (
+            not detected_tempo_word
+            and t_clean in _TEMPO_HEADINGS
+            and left < 0.45 * w_img
+            and bot >= crop_h - 5.5 * space
+        ):
+            detected_tempo_word = _TEMPO_HEADINGS[t_clean]
+            continue
+
         # Candidate score title: horizontally centered, alphabetic, non-metronome
         alpha_count = sum(ch.isalpha() for ch in txt)
         if (
@@ -191,14 +306,240 @@ def detect_header_title_and_ocr_tempo(
             and abs(cx - 0.5 * w_img) <= 0.18 * w_img
         ):
             centered_score = 1.0 - abs(cx - 0.5 * w_img) / (0.5 * w_img)
-            title_candidates.append((centered_score * 0.7 + min(1.0, bh / (3.0 * space)) * 0.3, txt))
+            title_candidates.append(
+                (centered_score * 0.7 + min(1.0, bh / (3.0 * space)) * 0.3, _normalize_title_spacing(txt))
+            )
 
     best_title = ""
     if title_candidates:
         title_candidates.sort(key=lambda it: it[0], reverse=True)
         best_title = title_candidates[0][1]
 
-    return best_title, detected_bpm
+    return best_title, detected_bpm, detected_tempo_word
+
+
+def detect_page_expression_and_ornate_pedals(
+    gray_page: np.ndarray,
+    bgr_page: np.ndarray,
+    p_idx: int,
+    page_seg_staves: list[dict],
+    existing_marks: list[dict],
+) -> list[dict]:
+    """Detect italic performance words and ornate/Fraktur Ped. ... * pairs on full score pages."""
+    h_img, w_img = gray_page.shape[:2]
+    if h_img < 600 or w_img < 500 or not page_seg_staves:
+        return []
+
+    reader = _get_rapidocr_reader()
+    res = reader(bgr_page)
+    if not res or res.boxes is None or res.txts is None:
+        return []
+
+    # Group staves by (part_idx, sys_idx) sorted top-to-bottom
+    sys_groups: dict[tuple[int, int], list[dict]] = {}
+    for st in page_seg_staves:
+        sys_groups.setdefault((st["part_idx"], st["sys_idx"]), []).append(st)
+    for grp in sys_groups.values():
+        grp.sort(key=lambda s: s["top"])
+    ordered_systems = sorted(sys_groups.values(), key=lambda g: g[0]["top"])
+
+    extra_marks: list[dict] = []
+    ocr_items: list[tuple[float, float, float, float, str, float]] = []
+    scores = res.scores if getattr(res, "scores", None) is not None else [1.0] * len(res.txts)
+    for box, text, sc in zip(res.boxes, res.txts, scores):
+        t = text.strip()
+        if not t:
+            continue
+        x0 = float(min(box[:, 0]))
+        x1 = float(max(box[:, 0]))
+        y0 = float(min(box[:, 1]))
+        y1 = float(max(box[:, 1]))
+        ocr_items.append((x0, x1, y0, y1, t, float(sc)))
+
+    first_sys_top = ordered_systems[0][0]["top"]
+
+    # 1. Italic expression / performance markings within or immediately below systems
+    for x0, x1, y0, y1, raw_txt, sc in ocr_items:
+        cy = 0.5 * (y0 + y1)
+        if cy < first_sys_top - 1.2 * ordered_systems[0][0]["space"] or sc < 0.50:
+            continue
+        txt_body = raw_txt.strip()
+        x_mark = x0
+        m_dyn = _LEADING_DYN_RE.match(txt_body)
+        if m_dyn:
+            frac = len(m_dyn.group(0)) / max(1, len(txt_body))
+            x_mark = x0 + frac * (x1 - x0)
+            txt_body = txt_body[m_dyn.end() :].strip()
+
+        key_norm = re.sub(r"\s+", " ", txt_body.strip(" ,;:-")).lower()
+        canon = _EXPRESSION_WORDS.get(key_norm)
+        if canon is None and not key_norm.endswith("."):
+            canon = _EXPRESSION_WORDS.get(key_norm + ".")
+        if canon is None:
+            continue
+
+        # Find closest system containing or bordering cy
+        best_grp = min(
+            ordered_systems,
+            key=lambda g: 0.0
+            if g[0]["top"] <= cy <= g[-1]["bot"]
+            else min(abs(cy - g[0]["top"]), abs(cy - g[-1]["bot"])),
+        )
+        sp_sys = best_grp[0]["space"]
+        if cy < best_grp[0]["top"] - 3.2 * sp_sys or cy > best_grp[-1]["bot"] + 4.5 * sp_sys:
+            continue
+
+        if len(best_grp) >= 2:
+            u_st, l_st = best_grp[0], best_grp[-1]
+            if cy < u_st["top"]:
+                target_st, above = u_st, True
+            elif cy <= l_st["top"]:
+                target_st, above = u_st, False
+            else:
+                target_st, above = l_st, False
+        else:
+            target_st = best_grp[0]
+            above = cy < target_st["mid_y"]
+
+        extra_marks.append(
+            {
+                "page": p_idx,
+                "staff_top": target_st["top"],
+                "staff_bot": target_st["bot"],
+                "space": target_st["space"],
+                "x": x_mark,
+                "above": above,
+                "kind": "words",
+                "extra": canon,
+            }
+        )
+
+    # 2. Ornate / Fraktur calligraphic Ped. ... * pairs below Grand-Staff Bass Staves
+    for idx_sys, grp in enumerate(ordered_systems):
+        bass_st = grp[-1]
+        if bass_st["staff_num"] != 2:
+            continue
+        sp_px = bass_st["space"]
+        has_rust_pedal = any(
+            mk["page"] == p_idx
+            and mk["kind"] == "pedal"
+            and mk["extra"].startswith(("start:", "sostenuto:"))
+            and abs(0.5 * (mk["staff_top"] + mk["staff_bot"]) - bass_st["mid_y"]) <= 3.5 * sp_px
+            for mk in existing_marks
+        )
+        if has_rust_pedal:
+            continue
+
+        y_min = bass_st["bot"] + 0.75 * sp_px
+        y_max = min(float(h_img - 4), bass_st["bot"] + 8.8 * sp_px)
+        if idx_sys + 1 < len(ordered_systems):
+            next_top = ordered_systems[idx_sys + 1][0]["top"]
+            y_max = min(y_max, next_top - 0.15 * sp_px)
+        if y_max <= y_min + 1.2 * sp_px:
+            continue
+
+        ped_cands: list[tuple[float, float, float]] = []
+        for x0, x1, y0, y1, raw_txt, sc in ocr_items:
+            pcy = 0.5 * (y0 + y1)
+            bw, bh = x1 - x0, y1 - y0
+            if (
+                y_min <= pcy <= y_max
+                and bass_st["x0"] - sp_px <= x0 <= bass_st["x1"]
+                and 1.8 * sp_px <= bw <= 5.6 * sp_px
+                and 1.1 * sp_px <= bh <= 3.9 * sp_px
+                and sc >= 0.45
+                and _PED_OCR_RE.match(raw_txt.strip())
+            ):
+                ped_cands.append((x0, x1, pcy))
+        if not ped_cands:
+            continue
+        ped_cands.sort(key=lambda it: it[0])
+
+        zy0 = max(0, int(round(y_min)))
+        zy1 = min(h_img, int(round(y_max + 0.6 * sp_px)))
+        zx0 = max(0, int(round(bass_st["x0"])))
+        zx1 = min(w_img, int(round(bass_st["x1"])))
+        if zy1 <= zy0 + 6 or zx1 <= zx0 + 16:
+            continue
+
+        strip = gray_page[zy0:zy1, zx0:zx1]
+        bw_mask = (strip < 175).astype(np.uint8)
+        kx = max(2, int(round(0.42 * sp_px)))
+        ky = max(1, int(round(0.20 * sp_px)))
+        grouped = cv2.morphologyEx(
+            bw_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (kx, ky))
+        )
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
+        star_cands: list[tuple[float, float]] = []
+        for ci in range(1, n_cc):
+            cx0, cy0, cw, ch, _ = stats[ci]
+            abs_y0 = zy0 + cy0
+            if abs_y0 <= bass_st["bot"] + 0.9 * sp_px:
+                continue
+            if not (1.0 * sp_px <= cw <= 2.45 * sp_px and 1.0 * sp_px <= ch <= 2.45 * sp_px):
+                continue
+            aspect = cw / float(max(1, ch))
+            if not (0.62 <= aspect <= 1.50):
+                continue
+            raw_ink = int(np.sum(bw_mask[cy0 : cy0 + ch, cx0 : cx0 + cw]))
+            if raw_ink / float(max(1, cw * ch)) < 0.34:
+                continue
+            star_cands.append((zx0 + cx0 + 0.5 * cw, abs_y0 + 0.5 * ch))
+        star_cands.sort(key=lambda it: it[0])
+
+        matched_any_pair = False
+        used_stars: set[int] = set()
+        for pi, (px0, px1, pcy) in enumerate(ped_cands):
+            next_px0 = ped_cands[pi + 1][0] if pi + 1 < len(ped_cands) else bass_st["x1"] + 2.0 * sp_px
+            min_sx = px0 + 0.65 * (px1 - px0)
+            max_sx = min(next_px0 - 0.2 * sp_px, px1 + 28.0 * sp_px)
+            best_si: int | None = None
+            for si, (sx, sy) in enumerate(star_cands):
+                if si in used_stars:
+                    continue
+                if min_sx <= sx <= max_sx and abs(sy - pcy) <= 1.45 * sp_px:
+                    best_si = si
+                    break
+            if best_si is not None:
+                matched_any_pair = True
+                used_stars.add(best_si)
+                sx_match = star_cands[best_si][0]
+                extra_marks.append(
+                    {
+                        "page": p_idx,
+                        "staff_top": bass_st["top"],
+                        "staff_bot": bass_st["bot"],
+                        "space": sp_px,
+                        "x": px0 + 0.58 * (px1 - px0),
+                        "above": False,
+                        "kind": "pedal",
+                        "extra": "start:no:yes",
+                    }
+                )
+                extra_marks.append(
+                    {
+                        "page": p_idx,
+                        "staff_top": bass_st["top"],
+                        "staff_bot": bass_st["bot"],
+                        "space": sp_px,
+                        "x": sx_match,
+                        "above": False,
+                        "kind": "pedal",
+                        "extra": "stop:no:yes",
+                    }
+                )
+        if matched_any_pair:
+            existing_marks[:] = [
+                mk
+                for mk in existing_marks
+                if not (
+                    mk["page"] == p_idx
+                    and mk["kind"] == "pedal"
+                    and abs(0.5 * (mk["staff_top"] + mk["staff_bot"]) - bass_st["mid_y"]) <= 3.5 * sp_px
+                )
+            ]
+
+    return extra_marks
 
 
 def _load_tab_candidate_pages(
@@ -316,6 +657,7 @@ def main() -> int:
     spans_8va_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
     detected_title = ""
     ocr_tempo: int | None = None
+    detected_tempo_word = ""
 
     for p_idx, page_path in enumerate(page_files):
         bgr = cv2.imread(str(page_path), cv2.IMREAD_COLOR)
@@ -415,12 +757,17 @@ def main() -> int:
 
         if len(pages_voices) == 1 and top_staves_for_8va:
             first_top = top_staves_for_8va[0]
-            detected_title, ocr_tempo = detect_header_title_and_ocr_tempo(
+            detected_title, ocr_tempo, detected_tempo_word = detect_header_title_and_ocr_tempo(
                 bgr,
                 top_staff_y=first_top[2],
                 space=first_top[4],
                 need_tempo=(rust_tempo is None),
             )
+        rust_marks.extend(
+            detect_page_expression_and_ornate_pedals(
+                gray_page, bgr, p_idx, page_seg_staves, rust_marks
+            )
+        )
 
     if not pages_voices:
         # Rescue pass: if homr found zero 5-line clefs/notes, try OCR-forced tab/chord recognition
@@ -494,6 +841,32 @@ def main() -> int:
         allow_missing_meter=True,
         recognition_warnings=rec_warnings,
     )
+
+    if detected_tempo_word:
+        first_part = root.find("part")
+        first_m = first_part.find("measure") if first_part is not None else None
+        if first_m is not None:
+            has_two = (
+                first_m.find("attributes/staves") is not None
+                and (first_m.findtext("attributes/staves") or "1") == "2"
+            )
+            td_el = ET.Element("direction", placement="above")
+            tdt_el = ET.SubElement(td_el, "direction-type")
+            tw_el = ET.SubElement(
+                tdt_el, "words", attrib={"font-weight": "bold", "default-y": "25"}
+            )
+            tw_el.text = detected_tempo_word
+            if has_two:
+                ET.SubElement(td_el, "staff").text = "1"
+            ins_idx = 0
+            for idx_c, ch in enumerate(list(first_m)):
+                if ch.tag in ("print", "attributes") or (
+                    ch.tag == "barline" and ch.get("location") == "left"
+                ):
+                    ins_idx = idx_c + 1
+                else:
+                    break
+            first_m.insert(ins_idx, td_el)
 
     apply_8va_spans_to_xml(root, spans_8va_by_page)
     fuse_optical_directions(root, seg_staves_by_page, rust_marks)

@@ -175,7 +175,7 @@ def sanitize_chords(chords: list[list[EncodedSymbol]]) -> list[list[EncodedSymbo
             if cp.rhythm.startswith("rest"):
                 cp.pitch = empty
                 cp.lift = empty
-                cp.articulation = empty
+                cp.articulation = "fermata" if "fermata" in cp.articulation else empty
                 cp.slur = empty
                 if cp.position in (nonote, empty, ""):
                     if "upper" not in present_positions:
@@ -742,7 +742,10 @@ def _build_note_or_rest_sorted(
     model_duration = model_note.get_duration()
 
     if "G" in model_note.rhythm:
-        ET.SubElement(note, "grace")
+        if model_duration.kern == 8:
+            ET.SubElement(note, "grace", slash="yes")
+        else:
+            ET.SubElement(note, "grace")
 
     if model_pitch in (empty, nonote) or not _has_valid_pitch(model_note):
         if model_duration.fraction.numerator == 0:
@@ -878,6 +881,164 @@ def _build_tempo_direction(bpm: int, has_two_staves: bool) -> ET.Element:
     return direction
 
 
+def _measure_max_tick(m_el: ET.Element) -> int:
+    cur = 0
+    mx = 0
+    for ch in m_el:
+        if ch.tag == "note":
+            if ch.find("grace") is None and ch.find("chord") is None:
+                cur += int(ch.findtext("duration") or "0")
+                mx = max(mx, cur)
+        elif ch.tag == "backup":
+            cur -= int(ch.findtext("duration") or "0")
+        elif ch.tag == "forward":
+            cur += int(ch.findtext("duration") or "0")
+            mx = max(mx, cur)
+    return mx
+
+
+def canonicalize_measure_voices(measure: ET.Element) -> None:
+    """
+    Order notes inside a <measure> into contiguous per-(staff, voice) streams instead of
+    ping-ponging across staves every eighth note, and bind every <grace> note immediately
+    before the next non-grace <note> on the SAME (staff, voice).
+    """
+    header_els: list[ET.Element] = []
+    mid_Attributes_found = False
+    right_barlines: list[ET.Element] = []
+    directions: list[tuple[int, int, ET.Element]] = []  # (tick, staff_int, dir_el)
+    # voice_events[(staff_int, voice_int)] = list of [onset, dur, grace_els, note_els]
+    voice_events: dict[tuple[int, int], list[list]] = defaultdict(list)
+    pending_graces: dict[tuple[int, int], list[ET.Element]] = defaultdict(list)
+
+    cursor = 0
+    seen_musical = False
+    for ch in list(measure):
+        if ch.tag == "print" or (ch.tag == "barline" and ch.get("location") == "left"):
+            header_els.append(ch)
+        elif ch.tag == "attributes":
+            if not seen_musical:
+                header_els.append(ch)
+            else:
+                mid_Attributes_found = True
+                break
+        elif ch.tag == "barline":
+            right_barlines.append(ch)
+        elif ch.tag == "backup":
+            cursor -= int(ch.findtext("duration") or "0")
+        elif ch.tag == "forward":
+            seen_musical = True
+            cursor += int(ch.findtext("duration") or "0")
+        elif ch.tag == "direction":
+            off_el = ch.find("offset")
+            off_val = int(off_el.text or "0") if (off_el is not None and off_el.text) else 0
+            st_val = int(ch.findtext("staff") or "1")
+            cp_dir = copy.deepcopy(ch)
+            old_off = cp_dir.find("offset")
+            if old_off is not None:
+                cp_dir.remove(old_off)
+            directions.append((max(0, cursor + off_val), st_val, cp_dir))
+        elif ch.tag == "note":
+            seen_musical = True
+            st_val = int(ch.findtext("staff") or "1")
+            v_val = int(ch.findtext("voice") or "1")
+            key = (st_val, v_val)
+            if ch.find("grace") is not None:
+                pending_graces[key].append(ch)
+                continue
+            dur = int(ch.findtext("duration") or "0")
+            is_ch = ch.find("chord") is not None
+            if is_ch and voice_events[key]:
+                voice_events[key][-1][3].append(ch)
+            else:
+                onset = max(0, cursor)
+                cursor += dur
+                grs = pending_graces.pop(key, [])
+                voice_events[key].append([onset, dur, grs, [ch]])
+        else:
+            # Unknown child tag -> leave measure untouched
+            return
+
+    if mid_Attributes_found or not voice_events:
+        return
+
+    # Verify every (staff, voice) timeline is strictly non-overlapping before rewriting
+    sorted_keys = sorted(voice_events.keys())
+    for k in sorted_keys:
+        evs = sorted(voice_events[k], key=lambda e: e[0])
+        prev_end = 0
+        for onset, dur, _, _ in evs:
+            if onset < prev_end:
+                return
+            prev_end = onset + dur
+        voice_events[k] = evs
+
+    # Assign each direction to the primary voice of its staff (or the first voice overall)
+    primary_for_staff: dict[int, tuple[int, int]] = {}
+    for st_v, v_v in sorted_keys:
+        primary_for_staff.setdefault(st_v, (st_v, v_v))
+    default_key = sorted_keys[0]
+    dirs_by_voice: dict[tuple[int, int], list[tuple[int, ET.Element]]] = defaultdict(list)
+    for d_tick, d_st, d_el in directions:
+        target_k = primary_for_staff.get(d_st, default_key)
+        dirs_by_voice[target_k].append((d_tick, d_el))
+
+    def make_offset_dir(d_el: ET.Element, delta: int) -> ET.Element:
+        if delta == 0:
+            return d_el
+        # Insert <offset> right before <staff> or <sound> (MusicXML schema order)
+        off_node = ET.Element("offset")
+        off_node.text = str(delta)
+        ins_idx = len(d_el)
+        for idx_sub, sub in enumerate(list(d_el)):
+            if sub.tag in ("voice", "staff", "sound"):
+                ins_idx = idx_sub
+                break
+        d_el.insert(ins_idx, off_node)
+        return d_el
+
+    new_children: list[ET.Element] = list(header_els)
+    cur_tick = 0
+    for idx_k, k in enumerate(sorted_keys):
+        if idx_k > 0 and cur_tick > 0:
+            bk = ET.Element("backup")
+            ET.SubElement(bk, "duration").text = str(cur_tick)
+            new_children.append(bk)
+            cur_tick = 0
+
+        v_dirs = dirs_by_voice.get(k, [])
+        d_ptr = 0
+        for onset, dur, grs, n_els in voice_events[k]:
+            while d_ptr < len(v_dirs) and v_dirs[d_ptr][0] <= onset:
+                dtick, del_node = v_dirs[d_ptr]
+                d_ptr += 1
+                if dtick == onset and onset > cur_tick:
+                    fw = ET.Element("forward")
+                    ET.SubElement(fw, "duration").text = str(onset - cur_tick)
+                    new_children.append(fw)
+                    cur_tick = onset
+                new_children.append(make_offset_dir(del_node, dtick - cur_tick))
+            if onset > cur_tick:
+                fw = ET.Element("forward")
+                ET.SubElement(fw, "duration").text = str(onset - cur_tick)
+                new_children.append(fw)
+                cur_tick = onset
+            new_children.extend(grs)
+            new_children.extend(n_els)
+            cur_tick = onset + dur
+
+        # Trailing directions at or after last note of this voice, plus any trailing grace notes
+        if k in pending_graces:
+            new_children.extend(pending_graces[k])
+        while d_ptr < len(v_dirs):
+            dtick, del_node = v_dirs[d_ptr]
+            d_ptr += 1
+            new_children.append(make_offset_dir(del_node, dtick - cur_tick))
+
+    new_children.extend(right_barlines)
+    measure[:] = new_children
+
+
 def generate_clean_xml(
     args: XmlGeneratorArguments,
     staffs: list[list[EncodedSymbol]],
@@ -927,6 +1088,7 @@ def generate_clean_xml(
         def close_current_measure() -> None:
             nonlocal clock, measure_number, rest_measures
             rebalance_measure_voices(current_measure)
+            canonicalize_measure_voices(current_measure)
             measures.append(current_measure)
             clock = GroupClock()
             for _ in range(rest_measures):
@@ -1065,6 +1227,13 @@ def generate_clean_xml(
 
         for idx_m, m_el in enumerate(measures, 1):
             m_el.set("number", str(idx_m))
+
+        if len(measures) >= 2 and has_explicit_time:
+            expected_ticks = int(round(float(nominators[0]) * state.division))
+            m0_t = _measure_max_tick(measures[0])
+            m1_t = _measure_max_tick(measures[1])
+            if 0 < m0_t < expected_ticks and m1_t == expected_ticks:
+                measures[0].set("implicit", "yes")
 
         if measures and measures[0].find("attributes/time") is None:
             if has_explicit_time or not allow_missing_meter:
@@ -1464,9 +1633,20 @@ def fuse_optical_directions(
     # Group marks to insert per measure so they remain sorted by x
     to_insert: dict[int, list[tuple[float, ET.Element]]] = defaultdict(list)
     measure_by_id: dict[int, ET.Element] = {}
+    pedal_active_by_part: dict[int, bool] = defaultdict(bool)
 
-    for mk in rust_marks:
-        if mk["kind"] not in ("pedal", "wedge"):
+    # Sort marks chronologically by page, vertical system band, and horizontal x
+    sorted_marks = sorted(
+        rust_marks,
+        key=lambda m: (
+            m["page"],
+            round(0.5 * (m["staff_top"] + m["staff_bot"]) / max(8.0, m["space"] * 4.0)),
+            m["x"],
+        ),
+    )
+
+    for mk in sorted_marks:
+        if mk["kind"] not in ("pedal", "wedge", "words"):
             continue
         page_i = mk["page"]
         st_candidates = seg_staves_by_page.get(page_i, [])
@@ -1474,14 +1654,23 @@ def fuse_optical_directions(
             continue
         mark_mid_y = 0.5 * (mk["staff_top"] + mk["staff_bot"])
         best_st = min(st_candidates, key=lambda st: abs(st["mid_y"] - mark_mid_y))
-        if abs(best_st["mid_y"] - mark_mid_y) > 3.0 * best_st["space"]:
+        if abs(best_st["mid_y"] - mark_mid_y) > 3.5 * best_st["space"]:
             continue
 
         p_idx_part = best_st["part_idx"]
         sys_i = best_st["sys_idx"]
         staff_num = best_st["staff_num"]
-        if mk["kind"] == "pedal" and part_has_two_staves.get(p_idx_part, False) and staff_num != 2:
-            continue
+        if mk["kind"] == "pedal":
+            if part_has_two_staves.get(p_idx_part, False) and staff_num != 2:
+                continue
+            p_type_peek = mk["extra"].split(":")[0]
+            if p_type_peek in ("start", "sostenuto"):
+                pedal_active_by_part[p_idx_part] = True
+            elif not pedal_active_by_part[p_idx_part]:
+                # Suppress orphan pedal stop/change when no pedal was ever started
+                continue
+            elif p_type_peek == "stop":
+                pedal_active_by_part[p_idx_part] = False
         space = best_st["space"]
         key = (p_idx_part, page_i, sys_i)
         m_list = sys_measures.get(key)
@@ -1511,6 +1700,9 @@ def fuse_optical_directions(
         dt_el = ET.SubElement(d_el, "direction-type")
         if mk["kind"] == "wedge":
             ET.SubElement(dt_el, "wedge", type=mk["extra"], number=str(staff_num))
+        elif mk["kind"] == "words":
+            w_el = ET.SubElement(dt_el, "words", attrib={"font-style": "italic"})
+            w_el.text = mk["extra"]
         else:
             p_type, p_line, p_sign = mk["extra"].split(":")
             ET.SubElement(

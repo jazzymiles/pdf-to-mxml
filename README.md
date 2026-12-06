@@ -7,7 +7,7 @@ The interface, dialogs, and verification messages follow the app language config
 ## Converting a Score
 
 1. Extract the archive and open **PDF to MusicXML.app**. You can move the app to **Applications**.
-2. Drag a PDF or image into the window or click **Choose File…**. For pages with shadows or perspective tilt, enable **Enhance photographed pages** — pages undergo background illumination leveling, perspective staff-line straightening, and dark scan-border removal.
+2. Drag a PDF or image into the window or click **Choose File…**. Camera photos with uneven lighting, paper-fold creases, dark desk borders, or curved staves are automatically normalized and 2D-rectified; for severe perspective tilt, you can also enable **Enhance photographed pages**.
 3. Choose an output format and click **Recognize…**. Select a destination folder and filename.
 4. Click **Show in Finder** to reveal the saved file. If the opening time signature is missing on the page or a page contains no notes, a **Review notes** button appears. Those messages are also recorded in the MusicXML metadata.
 
@@ -24,7 +24,7 @@ The window shows the page currently being processed. Click **Cancel** to stop co
 
 - **Notes, chords, polyphony, and cross-staff passages**: polyphonic piano textures (up to 4 voices per part), chords in canonical ascending pitch order, grace notes, tuplets and mixed beaming, augmentation dots, accents, staccato, and fermatas.
 - **Clefs, key signatures, and time signatures (including mid-piece changes)**: treble, bass, alto, and tenor clefs, key signatures and accidentals, simple and compound meters, as well as repeat barlines (`|: ... :|`) and first/second endings (`1.`, `2.`).
-- **Expression, articulation, and tempo markings**: phrase slurs and ties (`<slur>`, `<tie>`/`<tied>`), dynamics (`ppp`–`fff`, `sfz`, `fp`), crescendo and diminuendo hairpins (`<wedge>`), damper and sostenuto pedal marks and brackets (`Ped.`, `*`, `Sost.`), octave shifts (`8va` → `<octave-shift>`), and quarter-note metronome markings (`<metronome>` + `<sound tempo="..."/>`).
+- **Expression, articulation, and tempo markings**: phrase slurs and ties (`<slur>`, `<tie>`/`<tied>`), dynamics (`ppp`–`fff`, `sfz`, `fp`), crescendo and diminuendo hairpins (`<wedge>`), Italian tempo headings and expression words (`Largo`, `Allegro`, `dolce`, `espressivo`, `sempre legato`, `cresc.`, `dim.`, `smorz.`, `rit.`, `a tempo`), damper and sostenuto pedal marks and brackets (`Ped.`, `*`, `Sost.`), octave shifts (`8va` → `<octave-shift>`), and quarter-note metronome markings (`<metronome>` + `<sound tempo="..."/>`).
 - **Multi-page documents and ensembles**: multi-page PDFs and multi-frame TIFFs are stitched into a single MusicXML 4.0 score while preserving cross-page ties and measure numbering; ensemble systems of three or more joined staves are split into separate parts.
 - **Guitar & bass tablatures and chord sheets (automatic mode)**: graphical 6-line tabs with rhythm stems (Guitar Pro, Songsterr, Ultimate Guitar Pro in light or dark mode), hybrid 5-line staff + 6-line TAB guitar scores (including multi-guitar ensembles), monospace/ASCII dashed tabs (`e|---...---|`, including wrapped mobile layouts), and chord-over-lyrics / strumming sheets with custom voicings (`DADGAD`, Drop D, `Eb` half-step down, `Capo`, `BPM`).
 
